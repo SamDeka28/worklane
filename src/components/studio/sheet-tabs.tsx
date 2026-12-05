@@ -65,7 +65,7 @@ export function SheetTabs<T extends string>({
               tabIndex={active ? 0 : -1}
               onClick={() => onChange(tab.id)}
               className={cn(
-                "inline-flex items-center gap-1.5 border-b-2 px-3 pb-2.5 text-sm font-medium whitespace-nowrap shadow-none! transition-colors",
+                "inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-medium whitespace-nowrap shadow-none! transition-colors",
                 active
                   ? "border-primary text-foreground"
                   : "border-transparent text-muted-foreground hover:text-foreground",
@@ -85,7 +85,7 @@ export function SheetTabs<T extends string>({
                   type="button"
                   aria-label={`About ${tab.label}`}
                   closeOnClick={false}
-                  className="-ml-1 inline-flex pb-2.5 text-muted-foreground hover:text-foreground"
+                  className="-ml-1 inline-flex py-2.5 text-muted-foreground hover:text-foreground"
                 >
                   <CircleHelp className="size-3.5" />
                 </TooltipTrigger>

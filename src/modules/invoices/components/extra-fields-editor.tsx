@@ -33,9 +33,9 @@ export function ExtraFieldsEditor({
   }
 
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-3">
       {rows.map((row) => (
-        <div key={row.key} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] gap-1.5">
+        <div key={row.key} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] gap-2">
           <Input
             name={`${prefix}_label`}
             value={row.label}
@@ -79,18 +79,18 @@ export function ExtraFieldsEditor({
         </div>
       ))}
       {rows.length < MAX_EXTRA_FIELDS ? (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {unused.slice(0, 4).map((label) => (
             <button
               key={label}
               type="button"
               onClick={() => add(label)}
-              className="rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+              className="rounded-full border border-dashed border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
             >
               + {label}
             </button>
           ))}
-          <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs" onClick={() => add()}>
+          <Button type="button" size="sm" variant="ghost" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => add()}>
             <Plus className="size-3.5" />
             {addLabel}
           </Button>

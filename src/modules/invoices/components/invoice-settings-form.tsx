@@ -6,6 +6,7 @@ import { useActionProgress as useTransition } from "@/components/studio/use-acti
 import { ImageUp, Pencil, Plus, Settings2, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Field } from "@/components/studio/field";
+import { SheetTabs } from "@/components/studio/sheet-tabs";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -87,37 +88,27 @@ export function InvoiceSettingsDialog({
         {label}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent framed={false} className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
-          <div className="shrink-0 border-b border-border/50 px-6 pt-5">
-            <DialogTitle className="text-lg font-semibold">Invoice settings</DialogTitle>
-            <DialogDescription className="mt-1">
+        <DialogContent framed={false} className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+          <div className="shrink-0 space-y-2 border-b border-border/50 px-6 pt-6 pb-5 sm:px-8">
+            <DialogTitle className="text-lg font-semibold tracking-tight">Invoice settings</DialogTitle>
+            <DialogDescription className="text-sm leading-relaxed">
               Numbering, defaults and branding for every new invoice. Issued invoices keep the
               look they were issued with.
             </DialogDescription>
-            <div className="mt-4 flex gap-1" role="tablist">
-              {TABS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === item.id}
-                  onClick={() => setTab(item.id)}
-                  className={cn(
-                    "-mb-px border-b-2 px-3 pb-2.5 text-sm font-medium transition-colors",
-                    tab === item.id
-                      ? "border-primary text-foreground"
-                      : "border-transparent text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+          </div>
+          <div className="shrink-0 border-b border-border/50 px-6 sm:px-8">
+            <SheetTabs
+              label="Invoice settings sections"
+              idPrefix="invoice-settings"
+              value={tab}
+              onChange={setTab}
+              tabs={TABS}
+            />
           </div>
           <div
             className={cn(
-              "min-h-0 flex-1 overflow-y-auto px-6 pt-5",
-              tab === "templates" && "pb-5",
+              "min-h-0 flex-1 overflow-y-auto px-6 pt-6 sm:px-8",
+              tab === "templates" ? "pb-6" : "pb-2",
             )}
           >
             {tab === "templates" ? (
@@ -187,7 +178,7 @@ export function InvoiceSettingsForm({
 
   return (
     <form
-      className="grid gap-5"
+      className="grid gap-8"
       action={(formData) => {
         percentFieldToBps(formData, "default_tax_percent", "default_tax_bps");
         start(async () => {
@@ -201,10 +192,10 @@ export function InvoiceSettingsForm({
         });
       }}
     >
-      <div hidden={tab !== "general"} className="grid gap-5">
-        <section className="grid gap-3">
+      <div hidden={tab !== "general"} className="grid gap-8">
+        <section className="grid gap-4">
           <SectionTitle title="Numbering" hint={`The next invoice will be ${nextPreview}.`} />
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Prefix" htmlFor="number_prefix">
               <Input
                 id="number_prefix"
@@ -225,9 +216,9 @@ export function InvoiceSettingsForm({
           </div>
         </section>
 
-        <section className="grid gap-3">
+        <section className="grid gap-4">
           <SectionTitle title="Defaults" hint="Pre-filled on new drafts. You can change them per invoice." />
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Payment due after (days)" htmlFor="default_due_days">
               <Input
                 id="default_due_days"
@@ -285,8 +276,8 @@ export function InvoiceSettingsForm({
         </section>
       </div>
 
-      <div hidden={tab !== "business"} className="grid gap-5" autoCapitalize="off">
-        <section className="grid gap-3">
+      <div hidden={tab !== "business"} className="grid gap-8" autoCapitalize="off">
+        <section className="grid gap-5">
           <SectionTitle
             title="Billed by"
             hint="Printed in the Billed by block of invoices and PDFs. Same details as Business details in Studio settings. Leave legal name empty to use the workspace name."
@@ -310,7 +301,7 @@ export function InvoiceSettingsForm({
               placeholder={"Street\nCity, State ZIP\nCountry"}
             />
           </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Billing email" htmlFor="business_email" hint="Client replies go here.">
               <Input
                 id="business_email"
@@ -349,35 +340,42 @@ export function InvoiceSettingsForm({
               />
             </Field>
           </div>
-          <div className="grid gap-1.5">
-            <p className="text-sm font-medium">More details</p>
-            <p className="-mt-1 text-xs text-muted-foreground">
-              Registration numbers and anything else clients need, e.g. PAN, CIN, LUT, VAT or
-              company number.
-            </p>
+          <div className="grid gap-3 border-t border-border/40 pt-5">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold tracking-tight">More details</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Registration numbers and anything else clients need, e.g. PAN, CIN, LUT, VAT or
+                company number.
+              </p>
+            </div>
             <ExtraFieldsEditor
               prefix="business_extra"
               initial={config.business.extras}
               suggestions={["PAN", "CIN", "LUT No.", "MSME / Udyam", "Company no."]}
             />
           </div>
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-start gap-3 rounded-2xl bg-muted/40 px-4 py-3 text-sm">
             <input
               type="checkbox"
               name="show_business_details"
               defaultChecked={config.brand.showBusinessDetails}
-              className="rounded border-input"
+              className="mt-0.5 size-4 rounded border-input accent-[var(--primary)]"
             />
-            Show these details on invoices
+            <span>
+              <span className="font-medium">Show these details on invoices</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                Address, tax ID and extras print in the Billed by block.
+              </span>
+            </span>
           </label>
         </section>
       </div>
 
-      <div hidden={tab !== "branding"} className="grid gap-5">
-        <section className="grid gap-3">
+      <div hidden={tab !== "branding"} className="grid gap-8">
+        <section className="grid gap-4">
           <SectionTitle title="Layout" />
           <input type="hidden" name="layout" value={layout} />
-          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {INVOICE_LAYOUTS.map((option) => (
               <button
                 key={option}
@@ -401,7 +399,7 @@ export function InvoiceSettingsForm({
           </div>
         </section>
 
-        <section className="grid gap-3">
+        <section className="grid gap-4">
           <SectionTitle title="Accent colour" hint="Used for headings, totals and the bold header." />
           <div className="flex items-center gap-3">
             <input
@@ -425,9 +423,9 @@ export function InvoiceSettingsForm({
           <AccentSwatches value={accent} onChange={setAccent} />
         </section>
 
-        <section className="grid gap-3">
+        <section className="grid gap-4">
           <SectionTitle title="Logo" hint="PNG, JPEG or WebP. Shown on the invoice and PDF." />
-          <div className="flex items-center gap-4 rounded-2xl border border-dashed border-border/70 p-4">
+          <div className="flex items-center gap-4 rounded-2xl border border-dashed border-border/70 p-5">
             <div className="grid h-14 w-28 shrink-0 place-items-center overflow-hidden rounded-xl bg-white ring-1 ring-black/5">
               {previewUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -493,7 +491,7 @@ export function InvoiceSettingsForm({
         </section>
       </div>
 
-      <div className="sticky bottom-0 -mx-6 flex justify-end gap-2 border-t border-border/50 bg-popover px-6 py-3">
+      <div className="sticky bottom-0 -mx-6 mt-2 flex justify-end gap-2 border-t border-border/50 bg-popover px-6 py-4 sm:-mx-8 sm:px-8">
         <Button type="submit" disabled={pending}>
           {pending ? "Saving…" : "Save settings"}
         </Button>
@@ -504,9 +502,9 @@ export function InvoiceSettingsForm({
 
 function SectionTitle({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div>
+    <div className="space-y-1">
       <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
-      {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
@@ -543,21 +541,21 @@ export function InvoiceTemplatesPanel({
   }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-5">
       <SectionTitle
         title="Templates"
         hint="Presets for layout, colour, terms and tax. Pick one when creating a draft."
       />
       {templates.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-border/70 px-4 py-8 text-center text-sm text-muted-foreground">
+        <p className="rounded-2xl border border-dashed border-border/70 px-4 py-10 text-center text-sm text-muted-foreground">
           No templates yet
         </p>
       ) : (
-        <ul className="grid gap-2">
+        <ul className="grid gap-3">
           {templates.map((template) => (
             <li
               key={template.id}
-              className="flex items-center gap-3 rounded-2xl bg-muted/40 px-3 py-2.5 text-sm"
+              className="flex items-center gap-3 rounded-2xl bg-muted/40 px-4 py-3 text-sm"
             >
               <InvoiceLayoutThumb
                 layout={template.layout}

@@ -218,6 +218,7 @@ export default async function InvoiceDetailPage({
     <InvoiceBusyProvider>
       <WorkSurface variant="panel">
         <StudioToolbar
+          className="bg-card"
           title={invoice.number}
           subtitle={
             <span className="inline-flex items-center gap-2">
@@ -261,7 +262,7 @@ export default async function InvoiceDetailPage({
           <div
             className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${STUDIO_DRAWER_CLEARANCE}`}
           >
-            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/40 px-4 py-2.5 text-sm sm:px-6">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/40 bg-card px-4 py-2.5 text-sm sm:px-6">
               <StatusChip tone={STATUS_TONE[status]}>{INVOICE_DISPLAY_LABELS[status]}</StatusChip>
               <span className="text-muted-foreground">
                 {invoice.issuedOn ? `Issued ${formatDay(invoice.issuedOn)}` : "Not issued yet"}

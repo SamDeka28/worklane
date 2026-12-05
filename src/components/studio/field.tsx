@@ -19,7 +19,7 @@ export function SoftField({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
+    <div className={cn("flex flex-col gap-2", className)}>
       <label
         htmlFor={htmlFor}
         className="text-sm font-semibold tracking-tight text-foreground"
@@ -29,9 +29,9 @@ export function SoftField({
       </label>
       {children}
       {error ? (
-        <p className="text-xs text-destructive">{error}</p>
+        <p className="text-xs leading-relaxed text-destructive">{error}</p>
       ) : hint ? (
-        <p className="text-xs text-muted-foreground/80">{hint}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground/80">{hint}</p>
       ) : null}
     </div>
   );
