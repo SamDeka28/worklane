@@ -86,10 +86,14 @@ export default async function ClientsPage({
   const owingCount = seeMoney
     ? rows.filter((r) => r.snapshot.outstandingMinor > BigInt(0)).length
     : 0;
-  const totalDue = seeMoney
-    ? rows.reduce((sum, r) => sum + r.snapshot.outstandingMinor, BigInt(0))
-    : BigInt(0);
-  const currency = rows[0]?.client.currency ?? ctx.org.defaultCurrency;
+  const dueByCurrency = seeMoney
+    ? [...new Set(rows.map((row) => row.client.currency))].sort().map((currency) => ({
+        currency,
+        amount: rows
+          .filter((row) => row.client.currency === currency)
+          .reduce((sum, row) => sum + row.snapshot.outstandingMinor, BigInt(0)),
+      }))
+    : [];
   const activeProjects = board.filter(
     (r) => r.project.status === "active" || r.project.status === "planning",
   ).length;
@@ -100,7 +104,7 @@ export default async function ClientsPage({
         purpose={JOURNEY.clients.purpose}
         actions={
           ctx.canWrite ? (
-            <CreateClientDialog orgSlug={orgSlug} defaultOpen={query.new === "1"} defaultCurrency={ctx.org.defaultCurrency} />
+            <CreateClientDialog orgSlug={orgSlug} defaultOpen={query.new === "1"} defaultCurrency={ctx.org.defaultCurrency} multiCurrency={ctx.org.features.multiCurrency} />
           ) : null
         }
       />
@@ -127,7 +131,7 @@ export default async function ClientsPage({
             seeMoney={seeMoney}
           />
           <IndexBody>
-            <SummaryStrip>
+            <SummaryStrip className={dueByCurrency.length > 1 ? "sm:grid-cols-3 xl:grid-cols-6" : undefined}>
               <SummaryStat label="Clients" value={String(rows.length)} hint="Who you bill" />
               {seeMoney ? (
                 <>
@@ -137,12 +141,15 @@ export default async function ClientsPage({
                     hint="Open ledger balance"
                     tone={owingCount ? "rose" : "emerald"}
                   />
-                  <SummaryStat
-                    label="Due total"
-                    value={moneyLabel(totalDue, currency)}
-                    hint="Across all clients"
-                    tone="sky"
-                  />
+                  {dueByCurrency.map(({ currency, amount }) => (
+                    <SummaryStat
+                      key={currency}
+                      label={`Due · ${currency}`}
+                      value={moneyLabel(amount, currency)}
+                      hint="Across all clients"
+                      tone="sky"
+                    />
+                  ))}
                 </>
               ) : null}
               <SummaryStat

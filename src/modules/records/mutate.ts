@@ -633,6 +633,17 @@ export async function createChargeRecord(
     .eq("organization_id", ctx.org.id)
     .maybeSingle();
   if (!client) return { error: "Client not found" };
+  if (input.projectId) {
+    const { data: project } = await ctx.supabase
+      .from("projects")
+      .select("id, client_id")
+      .eq("id", input.projectId)
+      .eq("organization_id", ctx.org.id)
+      .maybeSingle();
+    if (!project || project.client_id !== input.clientId) {
+      return { error: "Choose a project belonging to this client" };
+    }
+  }
   const currency = asIsoCurrency(String(client.currency), ctx.org.defaultCurrency);
   const minor = moneyMinor(input.gross, currency);
   if (typeof minor !== "bigint") return minor;
@@ -665,7 +676,7 @@ export async function createChargeRecord(
     entity_id: input.clientId,
     metadata: { charge_id: data.id, gross_minor: minor.toString(), fee_bps: feeBps },
   });
-  return { id: data.id as string };
+  return { id: data.id as string, projectId: input.projectId ?? null };
 }
 
 export async function recordPaymentRecord(

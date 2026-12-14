@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { requireOrg } from "@/modules/identity/org";
-import { monthlyRegisterBucket } from "@/modules/partners/ledger";
+import { monthlyRegisterBucket, partnerBalancesByCurrency } from "@/modules/partners/ledger";
 import type {
   DistributionVersion,
   MonthlyRegisterRow,
@@ -452,28 +452,24 @@ export const loadPartnerBalances = cache(async (orgSlug: string) => {
   if (allocRes.error) throw new Error(allocRes.error.message);
   if (settleRes.error) throw new Error(settleRes.error.message);
 
-  return partners.map((partner) => {
-    const earned = (allocRes.data ?? [])
-      .filter((row) => row.partner_id === partner.id)
-      .reduce((sum, row) => sum + BigInt(row.earned_minor), BigInt(0));
-    const settled = (settleRes.data ?? [])
-      .filter((row) => row.partner_id === partner.id)
-      .reduce((sum, row) => sum + BigInt(row.amount_minor), BigInt(0));
-    const currency =
-      asCurrency(
-        (allocRes.data ?? []).find((row) => row.partner_id === partner.id)?.currency ??
-          ctx.org.defaultCurrency,
-      );
-    return {
+  return partnerBalancesByCurrency({
+    partners: partners.map((partner) => ({
       partnerId: partner.id,
       name: partner.name,
       kind: partner.kind,
-      currency,
-      earnedMinor: earned,
-      settledMinor: settled,
-      payableMinor: earned - settled,
       active: partner.active,
-    };
+    })),
+    allocations: (allocRes.data ?? []).map((row) => ({
+      partnerId: row.partner_id,
+      currency: row.currency,
+      earnedMinor: BigInt(row.earned_minor),
+    })),
+    settlements: (settleRes.data ?? []).map((row) => ({
+      partnerId: row.partner_id,
+      currency: row.currency,
+      amountMinor: BigInt(row.amount_minor),
+    })),
+    defaultCurrency: ctx.org.defaultCurrency,
   });
 });
 

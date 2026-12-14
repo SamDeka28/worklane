@@ -23,6 +23,9 @@ import type { ClientRecord } from "@/modules/clients/types";
 import { BILLING_MODE_LABEL, isOpenBoardColumn, projectMoneyStats } from "@/modules/delivery/board";
 import {
   MilestoneForm,
+  BillMilestoneButton,
+  MilestoneAmountSheet,
+  MilestoneAmountsSheet,
   ProjectOverflow,
   PostContractedChargeButton,
   WorkLogComposer,
@@ -33,7 +36,7 @@ import { ProjectDocumentsHub } from "@/modules/delivery/components/project-docs"
 import { MonthlyTimesheetExport } from "@/modules/delivery/components/monthly-timesheet-export";
 import { ProjectOverviewRail } from "@/modules/delivery/components/project-overview-rail";
 import { LogTimeRange, TaskClocks } from "@/modules/delivery/components/task-time";
-import { allowsContractedProjectCharge, formatHoursMillis, projectTracksTime } from "@/modules/delivery/ledger";
+import { allowsContractedProjectCharge, allowsMilestoneBilling, formatHoursMillis, projectTracksTime } from "@/modules/delivery/ledger";
 import {
   chargeByMilestoneId,
   milestoneBillingLabel,
@@ -59,6 +62,8 @@ import {
 } from "@/modules/documents/queries";
 import { CollectComposer } from "@/modules/finance/components/finance-forms";
 import { ChargeRows } from "@/modules/finance/components/charge-board";
+import { CreateInvoiceForChargeButton } from "@/modules/invoices/components/invoice-forms";
+import { listProjectInvoiceLinks } from "@/modules/invoices/queries";
 import { moneyLabel } from "@/modules/finance/ledger";
 import { collectTargets, chargeTitle, formatDay } from "@/modules/finance/presentation";
 import { grossFromHours } from "@/shared/money";
@@ -68,6 +73,8 @@ import { requireOrg, listOrgMembers, requireModuleAccess } from "@/modules/ident
 import {
   canDeleteModule,
   canAccessProjectTab,
+  canAccessModule,
+  canWriteModule,
   canSeeMoney,
   firstAllowedProjectTab,
   type ProjectTabKey,
@@ -115,9 +122,10 @@ function resolveProjectTab(query: {
   charge?: string | string[];
   bill?: string | string[];
   new?: string | string[];
+  prices?: string | string[];
 }): ProjectTab {
   const tab = typeof query.tab === "string" ? query.tab : undefined;
-  if (tab === "money") return "charges";
+  if (tab === "money" || tab === "split") return "charges";
   if (tab && (PROJECT_TABS as readonly string[]).includes(tab)) {
     return tab as ProjectTab;
   }
@@ -156,7 +164,14 @@ export default async function ProjectDetailPage({
   const seeMoney = canSeeMoney(ctx.permissions);
 
   const tab = resolveProjectTab(query);
-  if (!canAccessProjectTab(ctx.permissions, tab as ProjectTabKey)) {
+  const canSeeSplit = canAccessProjectTab(ctx.permissions, "split");
+  const canSeeProjectMoney =
+    canAccessProjectTab(ctx.permissions, "charges") || canSeeSplit;
+  if (
+    tab === "charges"
+      ? !canSeeProjectMoney
+      : !canAccessProjectTab(ctx.permissions, tab as ProjectTabKey)
+  ) {
     const allowed = firstAllowedProjectTab(ctx.permissions);
     redirect(`/${orgSlug}/projects/${projectId}?tab=${allowed}`);
   }
@@ -188,8 +203,8 @@ export default async function ProjectDetailPage({
   const needDocs = tab === "documents";
   const needDocCount = tab === "overview" || tab === "documents";
   const needPartnerHints = tab === "overview";
-  const needSplitFull = tab === "split";
-  const needTeam = tab === "work" || tab === "split";
+  const needSplitFull = tab === "charges" && canSeeSplit;
+  const needTeam = tab === "work" || needSplitFull;
   const needComments = tab === "work";
   const needCredentials = tab === "credentials";
 
@@ -200,6 +215,7 @@ export default async function ProjectDetailPage({
     tasks,
     logs,
     finance,
+    invoiceLinks,
     columns,
     documents,
     projectSurfaceDocs,
@@ -230,6 +246,9 @@ export default async function ProjectDetailPage({
     needFinance
       ? loadProjectFinance(orgSlug, projectId)
       : Promise.resolve(emptyFinance as Awaited<ReturnType<typeof loadProjectFinance>>),
+    tab === "charges" && seeMoney
+      ? listProjectInvoiceLinks(orgSlug, projectId).catch(() => ({}))
+      : Promise.resolve({}),
     needColumns
       ? listProjectColumns(orgSlug, projectId)
       : Promise.resolve([] as Awaited<ReturnType<typeof listProjectColumns>>),
@@ -305,15 +324,26 @@ export default async function ProjectDetailPage({
     const column = task.columnId ? columnById.get(task.columnId) : null;
     return column ? isOpenBoardColumn(column.systemKey) : task.status !== "done";
   }).length;
-  const unbilledMilestones = milestones.filter(
-    (item) => !item.chargeId && item.amountMinor != null && item.status !== "cancelled",
+  const allUnbilledMilestones = allowsMilestoneBilling(project.billingMode)
+    ? milestones.filter((item) => !item.chargeId && item.status !== "cancelled")
+    : [];
+  const unbilledMilestones = allUnbilledMilestones.filter(
+    (item) => item.amountMinor != null && item.amountMinor > BigInt(0),
+  );
+  const milestonesNeedingAmount = allUnbilledMilestones.filter(
+    (item) => item.amountMinor == null || item.amountMinor <= BigInt(0),
   );
   const money = projectMoneyStats(project, finance.charges, milestones);
+  const unbilledMinor =
+    money.totalPriceMinor > money.billedMinor
+      ? money.totalPriceMinor - money.billedMinor
+      : BigInt(0);
   const next = projectNextStep({
     billingMode: project.billingMode,
     logCount: logs.length,
     openTasks,
     unbilledMilestones: unbilledMilestones.length,
+    milestonesNeedingAmount: milestonesNeedingAmount.length,
     outstandingMinor: seeMoney ? money.outstandingMinor : BigInt(0),
     milestoneCount: milestones.length,
     retainerBasis: project.retainerBasis,
@@ -327,7 +357,13 @@ export default async function ProjectDetailPage({
       ? tabHref("work", `panel=${tracksTime ? "log" : "board"}`)
       : next.tab === "milestones"
         ? tabHref("milestones")
-        : tabHref("charges", "collect=1");
+        : next.cta === "Set amounts"
+          ? `${tabHref("charges", "prices=1")}#need-billing-amount`
+          : next.cta === "Bill a milestone"
+            ? `${tabHref("charges")}#ready-to-bill`
+            : next.cta === "Post this month"
+              ? `${tabHref("charges")}#charges`
+              : tabHref("charges", "collect=1");
   const chargesByMilestone = chargeByMilestoneId(finance.charges);
   const itemTaskIds = new Set(
     [...milestoneItemsById.values()]
@@ -394,11 +430,7 @@ export default async function ProjectDetailPage({
       projectId={project.id}
       billingMode={project.billingMode}
     />
-  ) : (
-    <Button size="sm" nativeButton={false} render={<Link href={tabHref("milestones")} />}>
-      Charge a milestone
-    </Button>
-  );
+  ) : null;
   const splitProjects = [
     {
       id: project.id,
@@ -509,7 +541,7 @@ export default async function ProjectDetailPage({
           project.currency,
         ),
         earnedLabel: moneyLabel(earnedMinor, project.currency),
-        stillLabel: moneyLabel(stillMinor, project.currency),
+        targetRemainingLabel: moneyLabel(stillMinor, project.currency),
         progress:
           targetMinor > BigInt(0)
             ? Number(earnedMinor) / Number(targetMinor)
@@ -631,22 +663,12 @@ export default async function ProjectDetailPage({
             {openTasks > 0 ? ` · ${openTasks}` : ""}
           </SoftTab>
         ) : null}
-        {canAccessProjectTab(ctx.permissions, "charges") ? (
+        {canSeeProjectMoney ? (
           <SoftTab href={tabHref("charges")} active={tab === "charges"}>
-            Charges
+            Money
             {money.outstandingMinor > BigInt(0) ? (
               <span className="hidden sm:inline">
                 {` · ${moneyLabel(money.outstandingMinor, project.currency)}`}
-              </span>
-            ) : null}
-          </SoftTab>
-        ) : null}
-        {canAccessProjectTab(ctx.permissions, "split") ? (
-          <SoftTab href={tabHref("split")} active={tab === "split"}>
-            Split
-            {totalEarnedMinor > BigInt(0) ? (
-              <span className="hidden sm:inline">
-                {` · ${moneyLabel(totalEarnedMinor, project.currency)}`}
               </span>
             ) : null}
           </SoftTab>
@@ -814,7 +836,11 @@ export default async function ProjectDetailPage({
                                     {item.name}
                                   </p>
                                   <StatusChip tone={tone}>
-                                    {milestoneBillingLabel(life)}
+                                    {milestoneBillingLabel(
+                                      life,
+                                      item.amountMinor,
+                                      allowsMilestoneBilling(project.billingMode),
+                                    )}
                                   </StatusChip>
                                 </div>
                                 <p className="mt-1 text-xs text-muted-foreground">
@@ -823,9 +849,9 @@ export default async function ProjectDetailPage({
                               </div>
                               {seeMoney ? (
                                 <p className="shrink-0 text-sm font-semibold tabular-nums tracking-tight">
-                                  {item.amountMinor != null
+                                  {item.amountMinor != null && item.amountMinor > BigInt(0)
                                     ? moneyLabel(item.amountMinor, project.currency)
-                                    : "-"}
+                                    : "Amount needed"}
                                 </p>
                               ) : null}
                             </Link>
@@ -848,7 +874,7 @@ export default async function ProjectDetailPage({
                 poolAmountMinor={poolAmountMinor}
                 totalEarnedMinor={totalEarnedMinor}
                 splitRows={splitPartnerRows}
-                splitHref={tabHref("split")}
+                splitHref={tabHref("charges")}
                 perMonth={project.billingMode === "monthly" && project.retainerBasis !== "hourly"}
               />
             ) : null}
@@ -873,6 +899,9 @@ export default async function ProjectDetailPage({
               ) : null
             }
           >
+            <p className="px-4 pb-3 text-sm text-muted-foreground sm:px-5">
+              Track delivery here. Set amounts and manage billing from Money.
+            </p>
             {milestones.length === 0 ? (
               <EmptyState icon={Flag}
                 title="No milestones yet"
@@ -891,6 +920,7 @@ export default async function ProjectDetailPage({
                 taskByMilestone={boardTaskByMilestone}
                 canWrite={ctx.canWrite}
                 showMoney={seeMoney}
+                showBillingActions={false}
                 collectBaseHref={tabHref("charges", "collect=1")}
                 workHref={tabHref("work", "panel=board")}
                 highlightMilestoneId={billId}
@@ -1034,54 +1064,168 @@ export default async function ProjectDetailPage({
         ) : null}
 
         {tab === "charges" ? (
-          <HubSection
-            id="charges"
-            title="Charges"
-            action={finance.charges.length > 0 ? chargeAction : undefined}
-          >
-            {finance.charges.length === 0 ? (
-              <EmptyState icon={Coins}
-                title="No charges yet"
-                body={
-                  project.billingMode === "monthly" && project.retainerBasis === "hourly"
-                    ? "Log the month's hours, then post one charge for them. Tax and deductions come off before the split."
-                    : isHourly
-                    ? "Every work log posts a charge. Log hours to post the first amount."
-                    : project.billingMode === "monthly"
-                      ? "Post the monthly amount. Tax and deductions come off before the split."
-                    : allowsContractedProjectCharge(project.billingMode)
-                      ? "Post the contracted amount, or charge a milestone, to post the first amount."
-                      : "Charge a milestone to post the first amount on the ledger."
-                }
-                action={chargeAction}
-              />
-            ) : (
-              <>
-                <ChargeRows
-                  orgSlug={orgSlug}
-                  charges={finance.charges}
-                  canWrite={ctx.canWrite}
-                  activeChargeId={selectedChargeId}
-                  allocations={finance.allocations}
-                  payments={finance.payments}
-                />
-                {ctx.canWrite && money.outstandingMinor > BigInt(0) ? (
-                  <div className="mt-4">
-                    <CollectComposer
-                      key={`${project.clientId}-${selectedChargeId ?? ""}`}
+          <div className="space-y-4">
+            <HubSection title="Project money">
+              <div className="px-4 py-4 sm:px-5">
+                <p className="mb-3 text-sm text-muted-foreground">
+                  Billing and collections for this project
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+                  {[
+                    { label: "Project value", amount: money.totalPriceMinor },
+                    { label: "Billed", amount: money.billedMinor },
+                    { label: "Unbilled", amount: unbilledMinor },
+                    { label: "Collected", amount: money.collectedMinor },
+                    { label: "Open balance", amount: money.outstandingMinor },
+                  ].map((item) => (
+                    <div key={item.label} className="rounded-2xl bg-muted/35 px-4 py-3 ring-1 ring-border/30">
+                      <p className="text-xs text-muted-foreground">{item.label}</p>
+                      <p className="mt-1 text-lg font-semibold tabular-nums">
+                        {moneyLabel(item.amount, project.currency)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </HubSection>
+            {milestonesNeedingAmount.length > 0 ? (
+              <HubSection
+                id="need-billing-amount"
+                title="Need a billing amount"
+                action={ctx.canWrite ? (
+                  <MilestoneAmountsSheet
+                    orgSlug={orgSlug}
+                    projectId={project.id}
+                    projectName={project.name}
+                    currency={project.currency}
+                    milestones={milestonesNeedingAmount.map((item) => ({
+                      id: item.id,
+                      name: item.name,
+                      amountMinor: item.amountMinor,
+                    }))}
+                    defaultOpen={query.prices === "1"}
+                    returnHref={tabHref("charges")}
+                  />
+                ) : undefined}
+              >
+                <p className="px-4 py-3 text-sm text-muted-foreground sm:px-5">
+                  Set a positive amount before these milestones can be charged.
+                </p>
+                <ul className="divide-y divide-border/20">
+                  {milestonesNeedingAmount.map((item) => (
+                    <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+                      <div>
+                        <p className="text-sm font-medium">{item.name}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {item.dueOn ? `Due ${formatDay(item.dueOn)}` : "No due date"}
+                        </p>
+                      </div>
+                      <MilestoneAmountSheet
+                        orgSlug={orgSlug}
+                        milestoneId={item.id}
+                        milestoneName={item.name}
+                        currency={project.currency}
+                        initialAmountMinor={item.amountMinor}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </HubSection>
+            ) : null}
+            {unbilledMilestones.length > 0 ? (
+              <HubSection id="ready-to-bill" title="Unbilled milestones">
+                <p className="px-4 py-3 text-sm text-muted-foreground sm:px-5">
+                  Post a charge for a milestone here. It will appear in project activity and the studio ledger.
+                </p>
+                <ul className="divide-y divide-border/20">
+                  {unbilledMilestones.map((item) => (
+                    <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{item.name}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {item.dueOn ? `Due ${formatDay(item.dueOn)}` : "No due date"}
+                          {item.status === "completed" ? " · Delivery complete" : " · In delivery"}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm font-semibold tabular-nums">
+                          {moneyLabel(item.amountMinor ?? BigInt(0), project.currency)}
+                        </span>
+                        {ctx.canWrite ? (
+                          <BillMilestoneButton
+                            orgSlug={orgSlug}
+                            projectId={project.id}
+                            milestoneId={item.id}
+                            billingMode={project.billingMode}
+                            label="Post charge"
+                          />
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </HubSection>
+            ) : null}
+            {canAccessProjectTab(ctx.permissions, "charges") ? (
+              <HubSection
+                id="charges"
+                title="Money activity"
+                action={finance.charges.length > 0 ? chargeAction : undefined}
+              >
+                {finance.charges.length === 0 ? (
+                  <EmptyState icon={Coins}
+                    title="No charges yet"
+                    body={
+                      project.billingMode === "monthly" && project.retainerBasis === "hourly"
+                        ? "Log the month's hours, then post one charge for them. Tax and deductions come off before the split."
+                        : isHourly
+                          ? "Every work log posts a charge. Log hours to post the first amount."
+                          : project.billingMode === "monthly"
+                            ? "Post the monthly amount. Tax and deductions come off before the split."
+                            : allowsContractedProjectCharge(project.billingMode)
+                              ? "Post the contracted amount, or charge a milestone, to post the first amount."
+                              : "Post charges from Unbilled milestones above."
+                    }
+                    action={chargeAction}
+                  />
+                ) : (
+                  <>
+                    <ChargeRows
                       orgSlug={orgSlug}
-                      clientId={project.clientId}
-                      targets={collectTargets(finance.charges)}
-                      defaultChargeId={selectedChargeId}
+                      charges={finance.charges}
+                      canWrite={ctx.canWrite}
+                      activeChargeId={selectedChargeId}
+                      allocations={finance.allocations}
+                      payments={finance.payments}
+                      rowAction={ctx.canWrite && canWriteModule(ctx.permissions, "finance")
+                        ? (charge) => (
+                            <CreateInvoiceForChargeButton
+                              orgSlug={orgSlug}
+                              chargeId={charge.id}
+                              invoice={(invoiceLinks as Awaited<ReturnType<typeof listProjectInvoiceLinks>>)[charge.id]}
+                            />
+                          )
+                        : undefined}
                     />
-                  </div>
-                ) : null}
-              </>
-            )}
-          </HubSection>
+                    {ctx.canWrite && money.outstandingMinor > BigInt(0) ? (
+                      <div className="mt-4">
+                        <CollectComposer
+                          key={`${project.clientId}-${selectedChargeId ?? ""}`}
+                          orgSlug={orgSlug}
+                          clientId={project.clientId}
+                          targets={collectTargets(finance.charges)}
+                          defaultChargeId={selectedChargeId}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </HubSection>
+            ) : null}
+          </div>
         ) : null}
 
-        {tab === "split" ? (
+        {tab === "charges" && canSeeSplit ? (
           <div className="space-y-4">
             <HubSection
               title="Economics"
@@ -1257,8 +1401,16 @@ export default async function ProjectDetailPage({
                     {project.earnOn === "receipt"
                       ? "collections (earn on receipt)"
                       : "charges (earn on charge)"}
-                    . Expand a partner to see the charges that built their earned total.
+                    . Expand a partner to see the charges that built their earned total. Target remaining is unearned target, not an unpaid payout balance.
                   </p>
+                  {canAccessModule(ctx.permissions, "partners") ? (
+                    <Link
+                      href={`/${orgSlug}/partners`}
+                      className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      View partner balances and record payouts <ArrowRight className="size-3.5" />
+                    </Link>
+                  ) : null}
                 </>
               )}
             </HubSection>

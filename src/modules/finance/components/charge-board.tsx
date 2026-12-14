@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Meter } from "@/components/studio/meter";
 import { StatusChip } from "@/components/studio/status-chip";
@@ -30,6 +31,7 @@ export function ChargeRows({
   activeChargeId,
   allocations = [],
   payments = [],
+  rowAction,
 }: {
   orgSlug: string;
   charges: ChargeView[];
@@ -38,6 +40,7 @@ export function ChargeRows({
   activeChargeId?: string;
   allocations?: AllocationRow[];
   payments?: PaymentRow[];
+  rowAction?: (charge: ChargeView) => ReactNode;
 }) {
   const visible = showCancelled
     ? charges
@@ -88,6 +91,7 @@ export function ChargeRows({
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {charge.status !== "void" ? rowAction?.(charge) : null}
                 <span className="text-sm font-semibold tabular-nums">
                   {life === "cancelled"
                     ? "Cancelled"

@@ -125,6 +125,9 @@ export async function createLeadAction(orgSlug: string, formData: FormData) {
     String(formData.get("currency") ?? ctx.org.defaultCurrency),
     ctx.org.defaultCurrency,
   );
+  if (!ctx.org.features.multiCurrency && currency !== ctx.org.defaultCurrency) {
+    return { error: `Enable multiple currencies in Studio settings to use ${currency}` };
+  }
   const estimatedRaw = String(formData.get("estimated_value") ?? "").trim();
   let estimatedValueMinor: string | null = null;
   if (estimatedRaw) {
@@ -262,10 +265,13 @@ export async function updateLeadAction(
   if (lost && !lostReason) return { error: "Pick why this lead was lost" };
   const { data: before } = await ctx.supabase
     .from("leads")
-    .select("notes_doc")
+    .select("notes_doc, currency")
     .eq("id", leadId)
     .eq("organization_id", ctx.org.id)
     .maybeSingle();
+  if (!ctx.org.features.multiCurrency && currency !== ctx.org.defaultCurrency && currency !== before?.currency) {
+    return { error: "Enable multiple currencies in Studio settings to change this lead's currency" };
+  }
 
   const { error } = await ctx.supabase
     .from("leads")

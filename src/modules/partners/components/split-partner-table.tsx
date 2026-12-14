@@ -23,7 +23,7 @@ export type SplitPartnerTableRow = {
   targetLabel: string;
   grossEarnedLabel: string;
   earnedLabel: string;
-  stillLabel: string;
+  targetRemainingLabel: string;
   /** 0–1 earned vs target for the progress rail */
   progress?: number | null;
   charges: SplitPartnerChargeRow[];
@@ -135,10 +135,10 @@ export function SplitPartnerTable({ rows }: { rows: SplitPartnerTableRow[] }) {
                 </div>
                 <div className="min-w-0">
                   <p className="text-[10px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
-                    Still
+                    Target remaining
                   </p>
                   <p className="mt-1 truncate text-sm font-medium tabular-nums text-foreground">
-                    {row.stillLabel}
+                    {row.targetRemainingLabel}
                   </p>
                 </div>
               </div>

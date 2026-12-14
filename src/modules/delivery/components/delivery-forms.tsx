@@ -47,6 +47,8 @@ import {
   removeProjectLogoAction,
   uploadProjectLogoAction,
   postContractedChargeAction,
+  setMilestoneAmountAction,
+  setMilestoneAmountsAction,
   updateProjectAction,
   updateTaskStatusAction,
 } from "@/modules/delivery/actions";
@@ -1056,12 +1058,14 @@ export function BillMilestoneButton({
   milestoneId,
   projectId,
   billingMode,
+  label = "Charge",
   disabled,
 }: {
   orgSlug: string;
   milestoneId: string;
   projectId?: string;
   billingMode: BillingMode;
+  label?: string;
   disabled?: boolean;
 }) {
   const router = useRouter();
@@ -1081,18 +1085,194 @@ export function BillMilestoneButton({
             toast.error(result.error);
             return;
           }
-          toast.success("Charge posted: collect when paid");
+          if (result.warning) toast.warning(result.warning);
+          else toast.success("Charge posted: collect when paid");
           if (result.chargeId && (projectId || result.projectId)) {
             router.push(
-              `/${orgSlug}/projects/${projectId ?? result.projectId}?tab=charges&collect=1&charge=${result.chargeId}`,
+              `/${orgSlug}/projects/${projectId ?? result.projectId}?tab=charges#charges`,
             );
           }
           router.refresh();
         });
       }}
     >
-      {pending ? "Charging…" : "Charge"}
+      {pending ? "Posting…" : label}
     </Button>
+  );
+}
+
+export function MilestoneAmountSheet({
+  orgSlug,
+  milestoneId,
+  milestoneName,
+  currency,
+  initialAmountMinor,
+}: {
+  orgSlug: string;
+  milestoneId: string;
+  milestoneName: string;
+  currency: IsoCurrency;
+  initialAmountMinor?: bigint | null;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [pending, start] = useTransition();
+  const formId = `milestone-amount-${milestoneId}`;
+
+  return (
+    <>
+      <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+        {initialAmountMinor != null && initialAmountMinor > BigInt(0) ? "Edit amount" : "Add amount"}
+      </Button>
+      <ActionSheet
+        title="Milestone amount"
+        description={`${milestoneName} · Amounts use ${currency}. You can change this until the milestone is billed.`}
+        hideTrigger
+        side="right"
+        open={open}
+        onOpenChange={setOpen}
+        footer={
+          <Button type="submit" form={formId} size="lg" className="w-full" disabled={pending}>
+            {pending ? "Saving…" : "Save amount"}
+          </Button>
+        }
+      >
+        <form
+          id={formId}
+          className="grid gap-4"
+          action={(formData) => {
+            start(async () => {
+              const result = await setMilestoneAmountAction(
+                orgSlug,
+                milestoneId,
+                String(formData.get("amount") ?? ""),
+              );
+              if (result.error) {
+                toast.error(result.error);
+                return;
+              }
+              toast.success("Milestone amount saved");
+              setOpen(false);
+              router.refresh();
+            });
+          }}
+        >
+          <Field label={`Amount (${currency})`} htmlFor={`${formId}-value`} required>
+            <Input
+              id={`${formId}-value`}
+              name="amount"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="0.00"
+              required
+              defaultValue={
+                initialAmountMinor != null && initialAmountMinor > BigInt(0)
+                  ? formatMajorInput(initialAmountMinor, currency)
+                  : ""
+              }
+              autoFocus
+            />
+          </Field>
+          <p className="text-xs text-muted-foreground">A positive amount makes this milestone ready to bill.</p>
+        </form>
+      </ActionSheet>
+    </>
+  );
+}
+
+export function MilestoneAmountsSheet({
+  orgSlug,
+  projectId,
+  projectName,
+  currency,
+  milestones,
+  defaultOpen = false,
+  returnHref,
+}: {
+  orgSlug: string;
+  projectId: string;
+  projectName: string;
+  currency: IsoCurrency;
+  milestones: { id: string; name: string; amountMinor: bigint | null }[];
+  defaultOpen?: boolean;
+  returnHref: string;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(defaultOpen);
+  const [pending, start] = useTransition();
+  useEffect(() => setOpen(defaultOpen), [defaultOpen]);
+  const formId = `bulk-milestone-amounts-${projectId}`;
+
+  function close() {
+    setOpen(false);
+    if (defaultOpen) router.replace(returnHref);
+  }
+
+  return (
+    <ActionSheet
+      title="Set milestone amounts"
+      description={`${projectName} · Enter the amount for each milestone. You can still edit these before billing.`}
+      triggerLabel="Set all amounts"
+      triggerVariant="outline"
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) close();
+        else setOpen(true);
+      }}
+      side="right"
+      footer={
+        <Button type="submit" form={formId} size="lg" className="w-full" disabled={pending}>
+          {pending ? "Saving…" : `Save ${milestones.length} amounts`}
+        </Button>
+      }
+    >
+      <form
+        id={formId}
+        className="grid gap-3"
+        action={(formData) => {
+          const entries = milestones.map((milestone) => ({
+            milestoneId: milestone.id,
+            amount: String(formData.get(`amount_${milestone.id}`) ?? "").trim(),
+          }));
+          start(async () => {
+            const result = await setMilestoneAmountsAction(orgSlug, projectId, entries);
+            if (result.error) {
+              toast.error(result.error);
+              return;
+            }
+            toast.success(`${result.updated} milestone amounts saved`);
+            close();
+            router.refresh();
+          });
+        }}
+      >
+        {milestones.map((milestone) => (
+          <Field
+            key={milestone.id}
+            label={milestone.name}
+            htmlFor={`${formId}-${milestone.id}`}
+            required
+          >
+            <Input
+              id={`${formId}-${milestone.id}`}
+              name={`amount_${milestone.id}`}
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder={`Amount in ${currency}`}
+              required
+              defaultValue={
+                milestone.amountMinor != null && milestone.amountMinor > BigInt(0)
+                  ? formatMajorInput(milestone.amountMinor, currency)
+                  : ""
+              }
+            />
+          </Field>
+        ))}
+        <p className="text-xs text-muted-foreground">
+          Amounts must be greater than zero. Cancelled milestones are excluded.
+        </p>
+      </form>
+    </ActionSheet>
   );
 }
 

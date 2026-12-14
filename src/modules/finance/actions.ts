@@ -16,6 +16,7 @@ export async function createChargeAction(orgSlug: string, formData: FormData) {
 
   const created = await createChargeRecord(ctx, {
     clientId,
+    projectId: String(formData.get("project_id") ?? "").trim() || undefined,
     gross: String(formData.get("gross") ?? ""),
     memo: memo ?? undefined,
     chargedOn,
@@ -27,6 +28,7 @@ export async function createChargeAction(orgSlug: string, formData: FormData) {
   revalidatePath(`/${orgSlug}`);
   revalidatePath(`/${orgSlug}/finance`);
   revalidatePath(`/${orgSlug}/clients/${clientId}`);
+  if (created.projectId) revalidatePath(`/${orgSlug}/projects/${created.projectId}`);
   return { id: created.id as string };
 }
 

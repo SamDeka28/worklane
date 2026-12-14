@@ -19,11 +19,13 @@ export function OrgSettingsForm({
   orgSlug,
   name,
   defaultCurrency,
+  multiCurrency,
   canWrite,
 }: {
   orgSlug: string;
   name: string;
   defaultCurrency: string;
+  multiCurrency: boolean;
   canWrite: boolean;
 }) {
   const router = useRouter();
@@ -59,6 +61,19 @@ export function OrgSettingsForm({
             disabled={!canWrite}
           />
         </Field>
+        <label className="flex items-start gap-3 rounded-xl border border-border/60 bg-card/50 p-3.5">
+          <input
+            type="checkbox"
+            name="multi_currency"
+            defaultChecked={multiCurrency}
+            disabled={!canWrite}
+            className="mt-1 size-4 accent-primary"
+          />
+          <span className="grid gap-1">
+            <span className="text-sm font-medium">Enable multiple currencies</span>
+            <span className="text-xs text-muted-foreground">Allow different client and lead currencies. Existing financial records remain available in Finance.</span>
+          </span>
+        </label>
         {canWrite ? (
           <Button
             type="submit"

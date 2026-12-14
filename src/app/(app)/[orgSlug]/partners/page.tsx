@@ -18,7 +18,7 @@ import { listProjectBoard } from "@/modules/delivery/queries";
 import { moneyLabel } from "@/modules/finance/ledger";
 import { requireModuleAccess, requireOrg } from "@/modules/identity/org";
 import { JOURNEY } from "@/shared/journey-copy";
-import { formatMoney } from "@/shared/money";
+import { formatMoney, type IsoCurrency } from "@/shared/money";
 import {
   CreatePartnerDialog,
   ProjectSplitDialog,
@@ -56,6 +56,7 @@ export default async function PartnersPage({
       ? query.month
       : new Date().toISOString().slice(0, 7);
   const selectedId = typeof query.partner === "string" ? query.partner : undefined;
+  const selectedCurrency = typeof query.currency === "string" ? query.currency : undefined;
 
   const needBoard = view === "balances";
   const [partners, balances, register, settlements, board, partnersByProjectId, pendingInvites] =
@@ -102,12 +103,27 @@ export default async function PartnersPage({
 
   const base = `/${orgSlug}/partners`;
   const currency = ctx.org.defaultCurrency;
-  const totalPayable = balances.reduce((sum, row) => sum + row.payableMinor, BigInt(0));
-  const totalEarned = balances.reduce((sum, row) => sum + row.earnedMinor, BigInt(0));
-  const totalSettled = balances.reduce((sum, row) => sum + row.settledMinor, BigInt(0));
+  const totalsByCurrency = new Map<IsoCurrency, { payable: bigint; earned: bigint; settled: bigint }>();
+  for (const row of balances) {
+    const total = totalsByCurrency.get(row.currency) ?? {
+      payable: BigInt(0), earned: BigInt(0), settled: BigInt(0),
+    };
+    total.payable += row.payableMinor;
+    total.earned += row.earnedMinor;
+    total.settled += row.settledMinor;
+    totalsByCurrency.set(row.currency, total);
+  }
+  if (totalsByCurrency.size === 0) {
+    totalsByCurrency.set(currency, { payable: BigInt(0), earned: BigInt(0), settled: BigInt(0) });
+  }
+  const totalsLabel = (key: "payable" | "earned" | "settled") =>
+    [...totalsByCurrency].map(([code, totals]) => `${moneyLabel(totals[key], code)} ${code}`).join(" · ");
   const owingPartners = balances.filter((row) => row.payableMinor > BigInt(0));
   const settlePartner =
-    balances.find((row) => row.partnerId === selectedId) ?? owingPartners[0] ?? balances[0];
+    balances.find((row) => row.partnerId === selectedId && (!selectedCurrency || row.currency === selectedCurrency)) ??
+    owingPartners[0] ??
+    balances[0];
+  const settlePartnerRecord = partners.find((row) => row.id === settlePartner?.partnerId);
 
   const balanceRows = balances.map((row) => ({
     partnerId: row.partnerId,
@@ -122,25 +138,23 @@ export default async function PartnersPage({
   const primaryAction =
     partners.length === 0 ? (
       <CreatePartnerDialog orgSlug={orgSlug} />
-    ) : (
+    ) : settlePartner && settlePartner.payableMinor > BigInt(0) && settlePartnerRecord ? (
       <RecordSettlementDialog
         orgSlug={orgSlug}
-        partners={partners}
-        defaultCurrency={currency}
-        defaultPartnerId={settlePartner?.partnerId}
-        defaultAmount={
-          settlePartner && settlePartner.payableMinor > BigInt(0)
-            ? formatMoney({
-                amountMinor: settlePartner.payableMinor,
-                currency: settlePartner.currency,
-              }).replace(/[^\d.]/g, "")
-            : undefined
-        }
+        partners={[settlePartnerRecord]}
+        defaultCurrency={settlePartner.currency}
+        defaultPartnerId={settlePartner.partnerId}
+        defaultAmount={formatMoney({
+          amountMinor: settlePartner.payableMinor,
+          currency: settlePartner.currency,
+        }).replace(/[^\d.]/g, "")}
         defaultOpen={query.settle === "1"}
         triggerLabel="Settle"
         triggerVariant="default"
         triggerSize="sm"
       />
+    ) : (
+      null
     );
 
   return (
@@ -186,24 +200,24 @@ export default async function PartnersPage({
       <IndexBody>
         <SummaryStrip>
           <SummaryStat
-            label="Payable"
-            value={moneyLabel(totalPayable, currency)}
+            label="Payable by currency"
+            value={totalsLabel("payable")}
             hint={
               owingPartners.length
-                ? `${owingPartners.length} partner${owingPartners.length === 1 ? "" : "s"} owed`
+                ? `${owingPartners.length} partner balance${owingPartners.length === 1 ? "" : "s"} owed`
                 : "Caught up"
             }
-            tone={totalPayable > BigInt(0) ? "amber" : "emerald"}
+            tone={owingPartners.length > 0 ? "amber" : "emerald"}
           />
           <SummaryStat
-            label="Earned"
-            value={moneyLabel(totalEarned, currency)}
+            label="Earned by currency"
+            value={totalsLabel("earned")}
             hint="From project splits"
             tone="sky"
           />
           <SummaryStat
-            label="Settled"
-            value={moneyLabel(totalSettled, currency)}
+            label="Settled by currency"
+            value={totalsLabel("settled")}
             hint="Paid out"
             tone="emerald"
           />
@@ -237,6 +251,7 @@ export default async function PartnersPage({
               canInvite={canInvite}
               canDelete={canDeleteModule(ctx, "partners")}
               initialPartnerId={selectedId}
+              initialCurrency={settlePartner?.currency}
             />
           )
         ) : null}

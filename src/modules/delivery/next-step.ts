@@ -12,6 +12,7 @@ export function projectNextStep(input: {
   logCount: number;
   openTasks: number;
   unbilledMilestones: number;
+  milestonesNeedingAmount?: number;
   outstandingMinor: bigint;
   milestoneCount?: number;
   retainerBasis?: "fixed" | "hourly" | null;
@@ -59,12 +60,21 @@ export function projectNextStep(input: {
       cta: "Post this month",
     };
   }
+  if ((input.milestonesNeedingAmount ?? 0) > 0) {
+    const count = input.milestonesNeedingAmount ?? 0;
+    return {
+      title: "Set milestone amounts",
+      detail: `${count} unbilled milestone${count === 1 ? " needs" : "s need"} a positive amount before it can be charged.`,
+      tab: "money",
+      cta: "Set amounts",
+    };
+  }
   if (input.unbilledMilestones > 0) {
     return {
       title: "Post a milestone charge",
-      detail: `${input.unbilledMilestones} milestone${input.unbilledMilestones === 1 ? "" : "s"} ready to charge the client.`,
-      tab: "milestones",
-      cta: "Review milestones",
+      detail: `${input.unbilledMilestones} milestone${input.unbilledMilestones === 1 ? " is" : "s are"} unbilled. Choose one to post a client charge.`,
+      tab: "money",
+      cta: "Bill a milestone",
     };
   }
   if (input.outstandingMinor > BigInt(0)) {

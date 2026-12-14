@@ -128,7 +128,14 @@ const loadLedger = cache(async (orgSlug: string, clientId = "") => {
 export const loadOrgFinance = cache(async (orgSlug: string) => {
   const { org, charges, payments, allocations } = await loadLedger(orgSlug);
   const views = withChargeOutstanding(charges, allocations, payments);
-  const snapshot = clientMoneySnapshot(charges, payments, allocations);
+  const orgCurrencyCharges = charges.filter((row) => row.currency === org.defaultCurrency);
+  const orgCurrencyPayments = payments.filter((row) => row.currency === org.defaultCurrency);
+  const orgChargeIds = new Set(orgCurrencyCharges.map((row) => row.id));
+  const snapshot = clientMoneySnapshot(
+    orgCurrencyCharges,
+    orgCurrencyPayments,
+    allocations.filter((row) => orgChargeIds.has(row.chargeId)),
+  );
   return { org, charges: views, payments, snapshot, allocations };
 });
 
@@ -200,12 +207,15 @@ export async function loadMonthlyStatement(
   orgSlug: string,
   yearMonth: string,
   clientId?: string,
+  currency?: IsoCurrency,
 ) {
-  const { charges, payments } = await loadLedger(orgSlug, clientId ?? "");
-  const currency: IsoCurrency = charges[0]?.currency ?? payments[0]?.currency ?? "USD";
+  const { org, charges, payments } = await loadLedger(orgSlug, clientId ?? "");
+  const selectedCurrency = currency ?? org.defaultCurrency;
+  const scopedCharges = charges.filter((row) => row.currency === selectedCurrency);
+  const scopedPayments = payments.filter((row) => row.currency === selectedCurrency);
   return {
-    currency,
-    ...statementForMonth(charges, payments, yearMonth),
+    currency: selectedCurrency,
+    ...statementForMonth(scopedCharges, scopedPayments, yearMonth),
   };
 }
 
@@ -214,13 +224,16 @@ export async function loadMonthlyStatements(
   orgSlug: string,
   yearMonths: string[],
   clientId?: string,
+  currency?: IsoCurrency,
 ) {
-  const { charges, payments } = await loadLedger(orgSlug, clientId ?? "");
-  const currency: IsoCurrency = charges[0]?.currency ?? payments[0]?.currency ?? "USD";
+  const { org, charges, payments } = await loadLedger(orgSlug, clientId ?? "");
+  const selectedCurrency = currency ?? org.defaultCurrency;
+  const scopedCharges = charges.filter((row) => row.currency === selectedCurrency);
+  const scopedPayments = payments.filter((row) => row.currency === selectedCurrency);
   return yearMonths.map((yearMonth) => ({
     yearMonth,
-    currency,
-    ...statementForMonth(charges, payments, yearMonth),
+    currency: selectedCurrency,
+    ...statementForMonth(scopedCharges, scopedPayments, yearMonth),
   }));
 }
 

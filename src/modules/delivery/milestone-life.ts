@@ -21,10 +21,16 @@ export function milestoneBillingLife(
   return "due";
 }
 
-export function milestoneBillingLabel(life: MilestoneBillingLife) {
+export function milestoneBillingLabel(
+  life: MilestoneBillingLife,
+  amountMinor?: bigint | null,
+  canBill = true,
+) {
+  if (life === "unbilled") {
+    if (amountMinor == null || amountMinor <= BigInt(0)) return "Amount needed";
+    return canBill ? "Ready to bill" : "Not billed";
+  }
   switch (life) {
-    case "unbilled":
-      return "No charge";
     case "due":
       return "Due";
     case "overdue":

@@ -1,11 +1,13 @@
 import { cache } from "react";
 import { parseBoardSettings } from "@/modules/delivery/board-columns";
+import { allowsMilestoneBilling } from "@/modules/delivery/ledger";
 import { requireOrg } from "@/modules/identity/org";
 import { asLedgerMinor } from "@/modules/finance/ledger";
 import { asIsoCurrency, type IsoCurrency } from "@/shared/money";
 import type {
   BoardColumn,
   BoardTask,
+  BillingMode,
   MilestoneItemRecord,
   MilestoneRecord,
   MilestoneStatus,
@@ -651,10 +653,10 @@ export const listExpectedBillings = cache(async (orgSlug: string, dueFrom?: stri
   }[]
 > => {
   const { org, supabase } = await requireOrg(orgSlug);
-  let query = supabase
+  const query = supabase
     .from("milestones")
     .select(
-      "id, project_id, name, amount_minor, due_on, charge_id, status, projects(id, name, client_id, clients(name, currency))",
+      "id, project_id, name, amount_minor, due_on, charge_id, status, projects(id, name, client_id, billing_mode, clients(name, currency))",
     )
     .eq("organization_id", org.id)
     .is("charge_id", null)
@@ -681,7 +683,13 @@ export const listExpectedBillings = cache(async (orgSlug: string, dueFrom?: stri
 
   for (const row of data ?? []) {
     const projectJoin = Array.isArray(row.projects) ? row.projects[0] : row.projects;
-    if (!projectJoin || !row.due_on || row.amount_minor == null) continue;
+    if (
+      !projectJoin ||
+      !allowsMilestoneBilling(projectJoin.billing_mode as BillingMode) ||
+      !row.due_on ||
+      row.amount_minor == null
+    ) continue;
+    if (asLedgerMinor(row.amount_minor as string | number | bigint) <= BigInt(0)) continue;
     const clientJoin = Array.isArray(projectJoin.clients)
       ? projectJoin.clients[0]
       : projectJoin.clients;

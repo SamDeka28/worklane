@@ -42,6 +42,9 @@ export async function createClientAction(orgSlug: string, formData: FormData) {
   const currency = String(formData.get("currency") ?? ctx.org.defaultCurrency)
     .trim()
     .toUpperCase();
+  if (!ctx.org.features.multiCurrency && currency !== ctx.org.defaultCurrency) {
+    return { error: `Enable multiple currencies in Studio settings to use ${currency}` };
+  }
   const contactName = String(formData.get("contact_name") ?? "").trim() || null;
   const email = String(formData.get("email") ?? "").trim() || null;
   const phone = String(formData.get("phone") ?? "").trim() || null;
@@ -115,6 +118,9 @@ export async function updateClientAction(orgSlug: string, clientId: string, form
   if (asIsoCurrency(currency) !== currency) {
     return { error: "Pick a supported currency" };
   }
+  if (!ctx.org.features.multiCurrency && currency !== currentCurrency && currency !== ctx.org.defaultCurrency) {
+    return { error: "Enable multiple currencies in Studio settings to change this client's currency" };
+  }
   if (currency !== currentCurrency) {
     const locked = await clientHasMoney(ctx, clientId);
     if (locked === "error") {
@@ -122,7 +128,7 @@ export async function updateClientAction(orgSlug: string, clientId: string, form
     }
     if (locked) {
       return {
-        error: "Currency is locked once this client has a charge, invoice, or payment.",
+      error: "Currency is locked once this client has a project or money activity.",
       };
     }
   }
@@ -148,17 +154,23 @@ async function clientHasMoney(
   clientId: string,
 ) {
   const tables = ["charges", "invoices", "payments"] as const;
-  const counts = await Promise.all(
-    tables.map((table) =>
+  const [projectCount, ...counts] = await Promise.all([
+    ctx.supabase
+      .from("projects")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", ctx.org.id)
+      .eq("client_id", clientId),
+    ...tables.map((table) =>
       ctx.supabase
         .from(table)
         .select("id", { count: "exact", head: true })
         .eq("organization_id", ctx.org.id)
         .eq("client_id", clientId),
     ),
-  );
+  ]);
+  if (projectCount.error) return "error" as const;
   if (counts.some((result) => result.error)) return "error" as const;
-  return counts.some((result) => (result.count ?? 0) > 0);
+  return (projectCount.count ?? 0) > 0 || counts.some((result) => (result.count ?? 0) > 0);
 }
 
 export async function updateClientBillingAction(

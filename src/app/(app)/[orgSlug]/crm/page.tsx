@@ -184,6 +184,7 @@ export default async function CrmPage({
                 stages={stages}
                 defaultCurrency={ctx.org.defaultCurrency}
                 showMoney={seeMoney}
+                multiCurrencyEnabled={ctx.org.features.multiCurrency}
                 settings={settings}
                 members={members}
                 currentUserId={ctx.userId}

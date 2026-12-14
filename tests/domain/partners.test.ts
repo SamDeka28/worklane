@@ -5,6 +5,7 @@ import {
   assertShareSum,
   compilePoolRemainderDistribution,
   monthlyRegisterBucket,
+  partnerBalancesByCurrency,
   partnerPayable,
   receiptEarnBase,
   resolveDistribution,
@@ -43,6 +44,24 @@ describe("partners ledger", () => {
 
   it("F6 payable = earned − settled", () => {
     expect(partnerPayable(toMinor(500, "USD"), toMinor(200, "USD"))).toBe(toMinor(300, "USD"));
+  });
+
+  it("keeps each partner balance isolated by currency", () => {
+    const rows = partnerBalancesByCurrency({
+      partners: [{ partnerId: "a", name: "Ari", kind: "participant", active: true }],
+      allocations: [
+        { partnerId: "a", currency: "USD", earnedMinor: toMinor(100, "USD") },
+        { partnerId: "a", currency: "EUR", earnedMinor: toMinor(80, "EUR") },
+      ],
+      settlements: [
+        { partnerId: "a", currency: "USD", amountMinor: toMinor(25, "USD") },
+        { partnerId: "a", currency: "EUR", amountMinor: toMinor(20, "EUR") },
+      ],
+      defaultCurrency: "USD",
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.currency === "USD")?.payableMinor).toBe(toMinor(75, "USD"));
+    expect(rows.find((row) => row.currency === "EUR")?.payableMinor).toBe(toMinor(60, "EUR"));
   });
 
   it("F7 client receipt base for earn_on=receipt is pro-rata net", () => {

@@ -160,12 +160,12 @@ export function buildOpsQueue(input: {
   for (const row of input.settles) {
     if (row.payableMinor <= BigInt(0)) continue;
     items.push({
-      id: `settle-${row.partnerId}`,
+      id: `settle-${row.partnerId}-${row.currency}`,
       verb: "settle",
       title: row.partnerName,
-      subtitle: "Partner payable",
+      subtitle: `Partner payable · ${row.currency}`,
       why: "Earned exceeds settled",
-      href: `${base}/partners?view=balances&settle=1&partner=${row.partnerId}`,
+      href: `${base}/partners?view=balances&settle=1&partner=${row.partnerId}&currency=${row.currency}`,
       cta: "Settle",
       amountMinor: row.payableMinor,
       currency: row.currency,

@@ -22,14 +22,15 @@ import { Button } from "@/components/ui/button";
 import type { ReactNode } from "react";
 import { listClients } from "@/modules/clients/queries";
 import { projectMoneyStats } from "@/modules/delivery/board";
-import { listExpectedBillings, listProjectBoard } from "@/modules/delivery/queries";
+import { listExpectedBillings, listProjectBoard, listProjects } from "@/modules/delivery/queries";
 import {
   CollectComposer,
   CreateChargeDialog,
+  PostMilestoneChargeButton,
 } from "@/modules/finance/components/finance-forms";
 import { ChargeSheet } from "@/modules/finance/components/charge-board";
 import { PaymentSheet } from "@/modules/finance/components/payment-board";
-import { moneyLabel, type ChargeView } from "@/modules/finance/ledger";
+import { clientMoneySnapshot, moneyLabel, type ChargeView } from "@/modules/finance/ledger";
 import {
   collectTargets,
   dueThisMonthMinor,
@@ -53,7 +54,7 @@ import {
   type FinancePartnerShare,
 } from "@/modules/partners/queries";
 import { JOURNEY } from "@/shared/journey-copy";
-import { formatMoney } from "@/shared/money";
+import { asIsoCurrency, formatMoney } from "@/shared/money";
 import type { IsoCurrency } from "@/shared/money";
 import { cn } from "@/lib/utils";
 import type { MonthlyRegisterRow } from "@/modules/partners/types";
@@ -327,10 +328,35 @@ export default async function FinancePage({
   const needPartnerRegister =
     needPartners && (view === "overview" || view === "month" || view === "receipts");
 
-  const [clients, finance, board, expectedBillings, trendStatements, statement, partnerMonthRows] =
+  const financeAll = await loadOrgFinance(orgSlug);
+  const currencyOptions: IsoCurrency[] = [...new Set<IsoCurrency>([
+    ctx.org.defaultCurrency,
+    ...financeAll.charges.map((row) => row.currency),
+    ...financeAll.payments.map((row) => row.currency),
+  ])].sort();
+  const requestedCurrency = typeof query.currency === "string" ? query.currency : "";
+  const parsedCurrency = asIsoCurrency(requestedCurrency, ctx.org.defaultCurrency);
+  const currency = currencyOptions.includes(parsedCurrency)
+    ? parsedCurrency
+    : ctx.org.defaultCurrency;
+  const financeCharges = financeAll.charges.filter((row) => row.currency === currency);
+  const financePayments = financeAll.payments.filter((row) => row.currency === currency);
+  const financeChargeIds = new Set(financeCharges.map((row) => row.id));
+  const finance = {
+    ...financeAll,
+    charges: financeCharges,
+    payments: financePayments,
+    allocations: financeAll.allocations.filter((row) => financeChargeIds.has(row.chargeId)),
+    snapshot: clientMoneySnapshot(
+      financeCharges,
+      financePayments,
+      financeAll.allocations.filter((row) => financeChargeIds.has(row.chargeId)),
+    ),
+  };
+
+  const [clients, board, expectedBillingsAll, trendStatements, statement, partnerMonthRowsAll] =
     await Promise.all([
       listClients(orgSlug),
-      loadOrgFinance(orgSlug),
       needBoard
         ? listProjectBoard(orgSlug)
         : Promise.resolve([] as Awaited<ReturnType<typeof listProjectBoard>>),
@@ -342,23 +368,33 @@ export default async function FinancePage({
           ).catch(() => [])
         : Promise.resolve([] as Awaited<ReturnType<typeof listExpectedBillings>>),
       needTrends
-        ? loadMonthlyStatements(orgSlug, trendMonths)
+        ? loadMonthlyStatements(orgSlug, trendMonths, undefined, currency)
         : Promise.resolve(
             [] as Awaited<ReturnType<typeof loadMonthlyStatements>>,
           ),
       needStatement
-        ? loadMonthlyStatement(orgSlug, month)
+        ? loadMonthlyStatement(orgSlug, month, undefined, currency)
         : Promise.resolve(null),
       needPartnerRegister
         ? loadMonthlyPartnerRegister(orgSlug, month).catch(() => [])
         : Promise.resolve([] as Awaited<ReturnType<typeof loadMonthlyPartnerRegister>>),
     ]);
 
+  const expectedBillings = expectedBillingsAll.filter((row) => row.currency === currency);
+  const partnerMonthRows = partnerMonthRowsAll.filter((row) => row.currency === currency);
+
   const clientName = new Map(clients.map((client) => [client.id, client.name]));
-  const clientOptions = clients.map((client) => ({
+  const clientOptions = clients.filter((client) => client.currency === currency).map((client) => ({
     id: client.id,
     name: client.name,
     currency: client.currency,
+  }));
+  const projectOptions = (await listProjects(orgSlug))
+    .filter((project) => project.currency === currency)
+    .map((project) => ({
+    id: project.id,
+    clientId: project.clientId,
+    name: project.name,
   }));
 
   const liveCharges = finance.charges.filter((charge) => charge.status !== "void");
@@ -390,12 +426,13 @@ export default async function FinancePage({
       : [],
   );
   const returnHref = selectedId
-    ? `/${orgSlug}/finance?client=${selectedId}${overdueOnly ? "&filter=overdue" : ""}`
-    : `/${orgSlug}/finance`;
+    ? `/${orgSlug}/finance?client=${selectedId}&currency=${currency}${overdueOnly ? "&filter=overdue" : ""}`
+    : `/${orgSlug}/finance?currency=${currency}`;
   const monthLabel = formatDay(`${month}-01`).replace(/ \d+,/, "");
   const monthDueMinor = dueThisMonthMinor(liveCharges);
 
   const projectRows = board
+    .filter((row) => row.project.currency === currency)
     .map((row) => {
       const projectCharges = finance.charges.filter(
         (charge) => charge.projectId === row.project.id,
@@ -418,7 +455,6 @@ export default async function FinancePage({
     orgRemaining > finance.snapshot.outstandingMinor
       ? orgRemaining - finance.snapshot.outstandingMinor
       : BigInt(0);
-  const currency = finance.snapshot.currency;
 
   const monthCharges = liveCharges
     .filter((charge) => inMonth(charge.chargedOn, month))
@@ -431,31 +467,31 @@ export default async function FinancePage({
     .sort((a, b) => b.paidOn.localeCompare(a.paidOn));
   const monthChargeTotal = moneyTotals(
     recordedMonthCharges.map((charge) => ({ amountMinor: charge.grossMinor, currency: charge.currency })),
-    ctx.org.defaultCurrency,
+    currency,
   );
   const monthDistributableTotal = moneyTotals(
     recordedMonthCharges.map((charge) => ({ amountMinor: charge.netMinor, currency: charge.currency })),
-    ctx.org.defaultCurrency,
+    currency,
   );
   const monthFeeTotal = moneyTotals(
     recordedMonthCharges.map((charge) => ({
       amountMinor: charge.grossMinor - charge.netMinor,
       currency: charge.currency,
     })),
-    ctx.org.defaultCurrency,
+    currency,
   );
   const monthCollectionTotal = moneyTotals(
     monthPayments.map((payment) => ({
       amountMinor: payment.kind === "refund" ? -payment.amountMinor : payment.amountMinor,
       currency: payment.currency,
     })),
-    ctx.org.defaultCurrency,
+    currency,
   );
   const currentOutstandingTotal = moneyTotals(
     liveCharges
       .filter((charge) => charge.outstandingMinor > BigInt(0))
       .map((charge) => ({ amountMinor: charge.outstandingMinor, currency: charge.currency })),
-    ctx.org.defaultCurrency,
+    currency,
   );
 
   const expectedThisMonth = expectedBillings.filter((row) => inMonth(row.dueOn, month));
@@ -488,17 +524,17 @@ export default async function FinancePage({
   const upcomingMonthLabel = monthShort(upcomingMonth);
 
   const tabs = [
-    { id: "overview", href: `/${orgSlug}/finance?view=overview&month=${month}`, label: "Overview", active: view === "overview" },
-    { id: "ledger", href: `/${orgSlug}/finance?view=ledger`, label: "Collect", active: view === "ledger" },
+    { id: "overview", href: `/${orgSlug}/finance?view=overview&month=${month}&currency=${currency}`, label: "Overview", active: view === "overview" },
+    { id: "ledger", href: `/${orgSlug}/finance?view=ledger&currency=${currency}`, label: "Collect", active: view === "ledger" },
     {
       id: "upcoming",
-      href: `/${orgSlug}/finance?view=upcoming`,
+      href: `/${orgSlug}/finance?view=upcoming&currency=${currency}`,
       label: "Billable",
       active: view === "upcoming",
     },
     {
       id: "month",
-      href: `/${orgSlug}/finance?view=month&month=${month}`,
+      href: `/${orgSlug}/finance?view=month&month=${month}&currency=${currency}`,
       label: "History",
       active: view === "month",
     },
@@ -533,15 +569,15 @@ export default async function FinancePage({
 
   const partnerEarnedTotal = moneyTotals(
     partnerMonthRows.map((row) => ({ amountMinor: row.earnedMinor, currency: row.currency })),
-    ctx.org.defaultCurrency,
+    currency,
   );
   const partnerGrossTotal = moneyTotals(
     partnerMonthRows.map((row) => ({ amountMinor: row.grossMinor, currency: row.currency })),
-    ctx.org.defaultCurrency,
+    currency,
   );
   const partnerDeductionTotal = moneyTotals(
     partnerMonthRows.map((row) => ({ amountMinor: row.deductionMinor, currency: row.currency })),
-    ctx.org.defaultCurrency,
+    currency,
   );
 
   const partnerShareChargeDetails = partnerShareChargeDetailsFrom(
@@ -569,7 +605,7 @@ export default async function FinancePage({
             <Button
               size="sm"
               nativeButton={false}
-              render={<Link href={`/${orgSlug}/finance?filter=overdue`} />}
+              render={<Link href={`/${orgSlug}/finance?filter=overdue&currency=${currency}`} />}
             >
               <HandCoins />
               Collect
@@ -584,7 +620,7 @@ export default async function FinancePage({
           title={`Collect · ${moneyLabel(dueMinor, currency)}`}
           body="Pick someone who owes you and record a payment."
           action={
-            <Button size="sm" nativeButton={false} render={<Link href={`/${orgSlug}/finance`} />}>
+            <Button size="sm" nativeButton={false} render={<Link href={`/${orgSlug}/finance?currency=${currency}`} />}>
               <HandCoins />
               Collect
             </Button>
@@ -601,7 +637,7 @@ export default async function FinancePage({
             <Button
               size="sm"
               nativeButton={false}
-              render={<Link href={`/${orgSlug}/finance?view=receipts`} />}
+              render={<Link href={`/${orgSlug}/finance?view=receipts&currency=${currency}`} />}
             >
               Money in
             </Button>
@@ -618,7 +654,7 @@ export default async function FinancePage({
             <Button
               size="sm"
               nativeButton={false}
-              render={<Link href={`/${orgSlug}/finance?view=upcoming`} />}
+              render={<Link href={`/${orgSlug}/finance?view=upcoming&currency=${currency}`} />}
             >
               To bill
             </Button>
@@ -729,6 +765,7 @@ export default async function FinancePage({
                 key={String(query.new)}
                 orgSlug={orgSlug}
                 clients={clientOptions}
+                projects={projectOptions}
                 defaultClientId={selectedId}
                 defaultOpen={query.new === "charge"}
                 deductions={ctx.deductions}
@@ -743,6 +780,15 @@ export default async function FinancePage({
 
       <TabNav>
         <FilterChips className="border-b border-border/40">
+          {currencyOptions.length > 1 ? currencyOptions.map((code) => (
+            <FilterChip
+              key={`currency-${code}`}
+              href={`/${orgSlug}/finance?view=${view}&month=${month}&currency=${code}`}
+              active={currency === code}
+            >
+              {code}
+            </FilterChip>
+          )) : null}
           {tabs.map((item) => (
             <FilterChip key={item.id} href={item.href} active={item.active}>
               {item.label}
@@ -761,7 +807,7 @@ export default async function FinancePage({
                 {monthLabel} · charges, client payments, and partner earnings
               </p>
             </div>
-            <FinanceMonthPicker orgSlug={orgSlug} value={month} view="overview" />
+            <FinanceMonthPicker orgSlug={orgSlug} value={month} view="overview" currency={currency} />
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -805,7 +851,7 @@ export default async function FinancePage({
                         <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums sm:px-5">{moneyLabel(row.amountMinor, row.currency)}</td>
                         {ctx.canWrite ? (
                           <td className="px-4 py-3 text-right sm:px-5">
-                            <Button size="sm" variant="outline" nativeButton={false} render={<Link href={`/${orgSlug}/projects/${row.projectId}?tab=milestones&bill=${row.milestoneId}`} />}>Bill</Button>
+                            <PostMilestoneChargeButton orgSlug={orgSlug} milestoneId={row.milestoneId} />
                           </td>
                         ) : null}
                       </tr>
@@ -1029,7 +1075,7 @@ export default async function FinancePage({
               <h2 className="font-heading text-xl font-semibold tracking-tight">Money in</h2>
               <p className="mt-1 text-sm text-muted-foreground">Receipts, refunds, and unapplied client credit</p>
             </div>
-            <FinanceMonthPicker orgSlug={orgSlug} value={month} view="receipts" />
+            <FinanceMonthPicker orgSlug={orgSlug} value={month} view="receipts" currency={currency} />
           </div>
           <FinanceSecondary
             items={[
@@ -1116,19 +1162,11 @@ export default async function FinancePage({
                   {monthLabel} + {upcomingMonthLabel}
                 </p>
               </div>
-              {expectedBillings.length > 0 ? (
-                <Button
-                  size="sm"
-                  className="shrink-0"
-                  nativeButton={false}
-                  render={
-                    <Link
-                      href={`/${orgSlug}/projects/${expectedBillings[0].projectId}?tab=milestones&bill=${expectedBillings[0].milestoneId}`}
-                    />
-                  }
-                >
-                  Bill next
-                </Button>
+              {expectedBillings.length > 0 && ctx.canWrite ? (
+                <PostMilestoneChargeButton
+                  orgSlug={orgSlug}
+                  milestoneId={expectedBillings[0].milestoneId}
+                />
               ) : null}
             </SoftCard>
           </div>
@@ -1138,7 +1176,7 @@ export default async function FinancePage({
               <div className="min-w-0">
                 <p className="font-heading text-base font-semibold tracking-tight">To bill</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Bill posts a charge to Collect · then record payment
+                  Post the charge here. It will appear in this project’s money activity and the finance ledger.
                 </p>
               </div>
               <p className="text-xs tabular-nums text-muted-foreground">
@@ -1200,18 +1238,7 @@ export default async function FinancePage({
                           {moneyLabel(row.amountMinor, row.currency)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-4 text-right sm:px-5 sm:py-5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            nativeButton={false}
-                            render={
-                              <Link
-                                href={`/${orgSlug}/projects/${row.projectId}?tab=milestones&bill=${row.milestoneId}`}
-                              />
-                            }
-                          >
-                            Bill
-                          </Button>
+                          {ctx.canWrite ? <PostMilestoneChargeButton orgSlug={orgSlug} milestoneId={row.milestoneId} /> : null}
                         </td>
                       </tr>
                     ))}
@@ -1235,7 +1262,7 @@ export default async function FinancePage({
                 {moneyLabel(statement.opening, statement.currency)}
               </p>
             </div>
-            <FinanceMonthPicker orgSlug={orgSlug} value={month} />
+            <FinanceMonthPicker orgSlug={orgSlug} value={month} currency={currency} />
           </div>
 
           <SoftCard>
@@ -1328,18 +1355,9 @@ export default async function FinancePage({
                           {moneyLabel(row.amountMinor, row.currency)}
                         </td>
                         <td className="px-4 py-3.5 text-right">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            nativeButton={false}
-                            render={
-                              <Link
-                                href={`/${orgSlug}/projects/${row.projectId}?tab=milestones&bill=${row.milestoneId}`}
-                              />
-                            }
-                          >
-                            Bill
-                          </Button>
+                          {ctx.canWrite ? (
+                            <PostMilestoneChargeButton orgSlug={orgSlug} milestoneId={row.milestoneId} />
+                          ) : null}
                         </td>
                       </tr>
                     ))}

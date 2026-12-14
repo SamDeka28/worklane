@@ -163,7 +163,7 @@ export type InvoiceDisplayStatus = "draft" | "issued" | "sent" | "partially_paid
 
 export const INVOICE_DISPLAY_LABELS: Record<InvoiceDisplayStatus, string> = {
   draft: "Draft",
-  issued: "Issued",
+  issued: "Ready to send",
   sent: "Sent",
   partially_paid: "Partially paid",
   paid: "Paid",
@@ -173,13 +173,13 @@ export const INVOICE_DISPLAY_LABELS: Record<InvoiceDisplayStatus, string> = {
 
 /** Lifecycle as the user sees it: overdue is derived from the due date. */
 export function invoiceDisplayStatus(
-  invoice: Pick<InvoiceRecord, "status" | "issuedAt" | "dueOn">,
+  invoice: Pick<InvoiceRecord, "status" | "issuedAt" | "sentAt" | "dueOn">,
   today = new Date().toISOString().slice(0, 10),
 ): InvoiceDisplayStatus {
   if (invoice.status === "void") return "void";
   if (invoice.status === "paid") return "paid";
   if (!invoice.issuedAt) return "draft";
-  if (invoice.dueOn && invoice.dueOn < today) return "overdue";
+  if (invoice.sentAt && invoice.dueOn && invoice.dueOn < today) return "overdue";
   if (invoice.status === "partially_paid") return "partially_paid";
   if (invoice.status === "sent" || invoice.status === "viewed" || invoice.status === "overdue") {
     return "sent";

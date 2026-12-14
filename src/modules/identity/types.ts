@@ -32,11 +32,16 @@ export const DEFAULT_MODULES: OrgModules = {
   portal: false,
 };
 
+export type OrganizationFeatures = {
+  multiCurrency: boolean;
+};
+
 export type Organization = {
   id: string;
   slug: string;
   name: string;
   defaultCurrency: IsoCurrency;
+  features: OrganizationFeatures;
   timezone: string;
   modules: OrgModules;
 };
@@ -66,6 +71,7 @@ export const DEMO_ORGANIZATION: Organization = {
   slug: "studio",
   name: "Worklane Studio",
   defaultCurrency: "USD",
+  features: { multiCurrency: true },
   timezone: "America/New_York",
   modules: DEFAULT_MODULES,
 };

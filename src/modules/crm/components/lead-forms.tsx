@@ -463,6 +463,7 @@ function LeadFormFields({
   defaultStage,
   defaultCurrency,
   showMoney,
+  multiCurrencyEnabled = true,
   disabled,
   settings,
   members,
@@ -484,6 +485,7 @@ function LeadFormFields({
   defaultStage?: string;
   defaultCurrency: IsoCurrency;
   showMoney: boolean;
+  multiCurrencyEnabled?: boolean;
   disabled?: boolean;
   settings: CrmSettings;
   members: CrmMember[];
@@ -630,13 +632,15 @@ function LeadFormFields({
         {showMoney ? (
           <Field label="Estimated value" htmlFor={id("estimated_value")} className="sm:col-span-2">
             <div className="flex gap-2">
-              <CurrencySelect
-                ariaLabel="Currency"
-                defaultValue={currency}
-                disabled={disabled}
-                compact
-                className="w-24 shrink-0"
-              />
+              {multiCurrencyEnabled ? (
+                <CurrencySelect
+                  ariaLabel="Currency"
+                  defaultValue={currency}
+                  disabled={disabled}
+                  compact
+                  className="w-24 shrink-0"
+                />
+              ) : <input type="hidden" name="currency" value={currency} />}
               <Input
                 id={id("estimated_value")}
                 name="estimated_value"
@@ -842,6 +846,7 @@ export function CreateLeadDialog({
   stages,
   defaultCurrency = "USD",
   showMoney = true,
+  multiCurrencyEnabled = true,
   settings,
   members,
   currentUserId,
@@ -851,6 +856,7 @@ export function CreateLeadDialog({
   stages: LeadStageRecord[];
   defaultCurrency?: IsoCurrency;
   showMoney?: boolean;
+  multiCurrencyEnabled?: boolean;
   settings: CrmSettings;
   members: CrmMember[];
   currentUserId: string;
@@ -930,6 +936,7 @@ export function CreateLeadDialog({
           defaultStage={defaultStage}
           defaultCurrency={defaultCurrency}
           showMoney={showMoney}
+          multiCurrencyEnabled={multiCurrencyEnabled}
           settings={settings}
           members={members}
           currentUserId={currentUserId}

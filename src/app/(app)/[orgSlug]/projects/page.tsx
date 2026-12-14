@@ -106,17 +106,24 @@ export default async function ProjectsPage({
     };
   });
 
-  const activeCount = board.filter(
+  const activeCount = filtered.filter(
     (r) => r.project.status === "active" || r.project.status === "planning",
   ).length;
-  const dueTotal = seeMoney
-    ? cards.reduce((sum, c) => sum + c.money.outstandingMinor, BigInt(0))
-    : BigInt(0);
-  const leftTotal = seeMoney
-    ? cards.reduce((sum, c) => sum + c.money.remainingMinor, BigInt(0))
-    : BigInt(0);
-  const openTasks = cards.reduce((sum, c) => sum + c.openTasks, 0);
-  const currency = cards[0]?.project.currency ?? ctx.org.defaultCurrency;
+  const openTasks = filtered.reduce((sum, row) => sum + row.openTasks, 0);
+  const moneyByCurrency = seeMoney
+    ? [...new Set(filtered.map((row) => row.project.currency))].sort().map((currency) => {
+        const rows = filtered.filter((row) => row.project.currency === currency);
+        const money = rows.map((row) => projectMoneyStats(
+          row.project,
+          finance?.charges.filter((charge) => charge.projectId === row.project.id) ?? [],
+        ));
+        return {
+          currency,
+          due: money.reduce((sum, item) => sum + item.outstandingMinor, BigInt(0)),
+          left: money.reduce((sum, item) => sum + item.remainingMinor, BigInt(0)),
+        };
+      })
+    : [];
 
   return (
     <WorkSurface>
@@ -194,29 +201,31 @@ export default async function ProjectsPage({
             </div>
           ) : (
             <IndexBody className="gap-6">
-              <SummaryStrip>
+              <SummaryStrip className={moneyByCurrency.length > 1 ? "sm:grid-cols-3 xl:grid-cols-6" : undefined}>
                 <SummaryStat
                   label="Active"
                   value={String(activeCount)}
                   hint="Planning + delivery"
                   tone="sky"
                 />
-                {seeMoney ? (
+                {moneyByCurrency.map(({ currency, due }) => (
                   <SummaryStat
-                    label="Due"
-                    value={moneyLabel(dueTotal, currency)}
+                    key={`due-${currency}`}
+                    label={`Due · ${currency}`}
+                    value={moneyLabel(due, currency)}
                     hint="On the ledger"
                     tone="amber"
                   />
-                ) : null}
-                {seeMoney ? (
+                ))}
+                {moneyByCurrency.map(({ currency, left }) => (
                   <SummaryStat
-                    label="Left"
-                    value={moneyLabel(leftTotal, currency)}
+                    key={`left-${currency}`}
+                    label={`Left · ${currency}`}
+                    value={moneyLabel(left, currency)}
                     hint="Still to bill or collect"
                     tone="slate"
                   />
-                ) : null}
+                ))}
                 <SummaryStat
                   label="Open tasks"
                   value={String(openTasks)}

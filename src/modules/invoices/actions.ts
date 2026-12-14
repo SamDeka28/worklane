@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireModuleWrite, requireWritableOrg } from "@/modules/identity/org";
 import { notifyOwners } from "@/modules/notifications/service";
-import { allocatePartnersForReceipt } from "@/modules/partners/allocate";
+import { allocatePartnersForCharge, allocatePartnersForReceipt } from "@/modules/partners/allocate";
 import {
   brandToSnapshot,
   loadOrgInvoiceConfig,
@@ -41,6 +41,34 @@ import { sendTrackedApplicationEmail } from "@/modules/emails/application-send";
 
 function asCurrency(value: string, fallback: IsoCurrency): IsoCurrency {
   return asIsoCurrency(value, fallback);
+}
+
+async function validateInvoiceProject(
+  ctx: Awaited<ReturnType<typeof requireWritableOrg>>,
+  projectId: string | null | undefined,
+  clientId: string,
+  currency: IsoCurrency,
+): Promise<string | null> {
+  if (!projectId) return null;
+  const { data: project, error } = await ctx.supabase
+    .from("projects")
+    .select("client_id")
+    .eq("id", projectId)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (error) return "Could not verify the project's client and currency. Try again.";
+  if (!project) return "Project not found in this studio";
+  if (project.client_id !== clientId) return "Choose the client assigned to this project";
+  const { data: client, error: clientError } = await ctx.supabase
+    .from("clients")
+    .select("currency")
+    .eq("id", clientId)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (clientError || !client) return "Could not verify the project's client currency. Try again.";
+  const projectCurrency = asCurrency(String(client.currency), ctx.org.defaultCurrency);
+  if (projectCurrency !== currency) return `Invoice currency must match the project's ${projectCurrency} currency`;
+  return null;
 }
 
 function field(formData: FormData, key: string, max = 500): string {
@@ -112,11 +140,14 @@ export async function createDraftInvoiceAction(orgSlug: string, formData: FormDa
     .maybeSingle();
   if (!client) return { error: "Client not found" };
 
+  const currency = asCurrency(client.currency, ctx.org.defaultCurrency);
+  const projectError = await validateInvoiceProject(ctx, projectId, clientId, currency);
+  if (projectError) return { error: projectError };
+
   const config = await loadOrgInvoiceConfig(orgSlug);
   const templateId = String(formData.get("template_id") ?? "").trim() || null;
   const template = templateId ? await getInvoiceTemplate(orgSlug, templateId) : null;
 
-  const currency = asCurrency(client.currency, ctx.org.defaultCurrency);
   const draftNumber = `DRAFT-${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
 
   const dueDays = template?.defaultDueDays ?? config.defaultDueDays;
@@ -229,6 +260,125 @@ export async function createDraftInvoiceAction(orgSlug: string, formData: FormDa
   return { id: invoice.id as string };
 }
 
+export async function createOrOpenInvoiceForChargeAction(orgSlug: string, chargeId: string) {
+  const ctx = await requireModuleWrite(orgSlug, "finance");
+  if (!ctx.org.modules.finance) return { error: "Finance is disabled" };
+
+  const { data: charge, error: chargeError } = await ctx.supabase
+    .from("charges")
+    .select("id, client_id, project_id, gross_minor, currency, memo, due_on, status")
+    .eq("id", chargeId)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (chargeError) return { error: chargeError.message };
+  if (!charge) return { error: "Charge not found" };
+  if (charge.status === "void") return { error: "Cancelled charges cannot be invoiced" };
+
+  const { data: linkedLine, error: linkError } = await ctx.supabase
+    .from("invoice_lines")
+    .select("invoice_id")
+    .eq("organization_id", ctx.org.id)
+    .eq("charge_id", chargeId)
+    .limit(1)
+    .maybeSingle();
+  if (linkError) return { error: linkError.message };
+  if (linkedLine?.invoice_id) {
+    const { data: linkedInvoice, error: linkedInvoiceError } = await ctx.supabase
+      .from("invoices")
+      .select("id, status")
+      .eq("id", linkedLine.invoice_id)
+      .eq("organization_id", ctx.org.id)
+      .maybeSingle();
+    if (linkedInvoiceError) return { error: linkedInvoiceError.message };
+    if (!linkedInvoice || linkedInvoice.status === "void") {
+      return { error: "This charge is already linked to a void invoice and needs review before it can be invoiced again" };
+    }
+    revalidatePath(`/${orgSlug}/invoices/${linkedLine.invoice_id}`);
+    return { id: linkedLine.invoice_id as string, existing: true as const };
+  }
+
+  const { data: client, error: clientError } = await ctx.supabase
+    .from("clients")
+    .select("id, name, currency, billing")
+    .eq("id", charge.client_id)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (clientError) return { error: clientError.message };
+  if (!client) return { error: "Client not found" };
+
+  const currency = asCurrency(String(charge.currency), ctx.org.defaultCurrency);
+  const chargeProjectError = await validateInvoiceProject(
+    ctx,
+    charge.project_id as string | null,
+    charge.client_id as string,
+    currency,
+  );
+  if (chargeProjectError) return { error: chargeProjectError };
+  const grossMinor = BigInt(charge.gross_minor);
+  if (grossMinor <= BigInt(0)) return { error: "This charge has no invoiceable amount" };
+  const config = await loadOrgInvoiceConfigFor(ctx);
+  const dueOn = (charge.due_on as string | null) ??
+    (config.defaultDueDays > 0 ? dueOnFromDays(config.defaultDueDays) : null);
+  const draftNumber = `DRAFT-${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
+  const billTo = await defaultBillTo(ctx.supabase, ctx.org.id, {
+    id: client.id as string,
+    name: client.name as string,
+    billing: client.billing,
+  });
+
+  const { data: invoice, error: invoiceError } = await ctx.supabase
+    .from("invoices")
+    .insert({
+      organization_id: ctx.org.id,
+      client_id: charge.client_id,
+      project_id: charge.project_id,
+      number: draftNumber,
+      status: "draft",
+      currency,
+      due_on: dueOn,
+      terms: config.defaultTerms || null,
+      memo: config.defaultMemo || null,
+      bill_to: billTo,
+      payment_instructions: config.defaultPaymentInstructions.trim() || null,
+      created_by: ctx.userId,
+    })
+    .select("id")
+    .single();
+  if (invoiceError || !invoice) return { error: invoiceError?.message ?? "Could not create invoice" };
+
+  const { error: lineError } = await ctx.supabase.from("invoice_lines").insert({
+    organization_id: ctx.org.id,
+    invoice_id: invoice.id,
+    description: String(charge.memo ?? "Project charge").trim() || "Project charge",
+    quantity: 1,
+    unit_amount_minor: grossMinor.toString(),
+    tax_bps: 0,
+    discount_minor: "0",
+    charge_id: charge.id,
+    position: 0,
+  });
+  if (lineError) {
+    await ctx.supabase
+      .from("invoices")
+      .delete()
+      .eq("id", invoice.id)
+      .eq("organization_id", ctx.org.id);
+    return { error: lineError.message };
+  }
+
+  await ctx.supabase.from("activities").insert({
+    organization_id: ctx.org.id,
+    actor_id: ctx.userId,
+    verb: "created",
+    entity_type: "invoice",
+    entity_id: invoice.id,
+    metadata: { number: draftNumber, charge_id: charge.id },
+  });
+  revalidatePath(`/${orgSlug}/invoices`);
+  revalidatePath(`/${orgSlug}/finance`);
+  return { id: invoice.id as string, existing: false as const };
+}
+
 export async function addInvoiceLineAction(
   orgSlug: string,
   invoiceId: string,
@@ -315,6 +465,9 @@ export async function createDraftInvoiceForContext(
   if (!client) return { error: "Client not found" };
   const config = await loadOrgInvoiceConfigFor(ctx);
   const currency = asCurrency(client.currency, ctx.org.defaultCurrency);
+  const projectId = input.projectId?.trim() || null;
+  const projectError = await validateInvoiceProject(ctx, projectId, clientId, currency);
+  if (projectError) return { error: projectError };
   const draftNumber = `DRAFT-${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
   const dueOn = input.dueOn?.trim() || (config.defaultDueDays > 0 ? dueOnFromDays(config.defaultDueDays) : null);
   const memo = input.memo?.trim() || config.defaultMemo || null;
@@ -328,7 +481,7 @@ export async function createDraftInvoiceForContext(
     .insert({
       organization_id: ctx.org.id,
       client_id: clientId,
-      project_id: input.projectId?.trim() || null,
+      project_id: projectId,
       number: draftNumber,
       status: "draft",
       currency,
@@ -412,6 +565,17 @@ export async function updateInvoiceLineAction(
   if (!invoice) return { error: "Invoice not found" };
   if (invoice.status !== "draft" || invoice.issued_at) {
     return { error: "Only draft invoices can be edited" };
+  }
+  const { data: currentLine, error: lineReadError } = await ctx.supabase
+    .from("invoice_lines")
+    .select("charge_id")
+    .eq("id", lineId)
+    .eq("invoice_id", invoiceId)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (lineReadError) return { error: lineReadError.message };
+  if (currentLine?.charge_id) {
+    return { error: "This line is linked to a project charge. Remove it and add a new line to change the amount." };
   }
 
   const description = String(formData.get("description") ?? "").trim();
@@ -756,6 +920,40 @@ export async function issueInvoiceForContext(
   }
   if (invoice.lines.length === 0) return { error: "Add at least one line before issuing" };
 
+  const projectError = await validateInvoiceProject(
+    ctx,
+    invoice.projectId,
+    invoice.clientId,
+    asCurrency(invoice.currency, ctx.org.defaultCurrency),
+  );
+  if (projectError) return { error: projectError };
+
+  const linkedLines = invoice.lines.filter((line) => line.chargeId);
+  if (linkedLines.length > 0) {
+    const { data: linkedCharges, error: linkedChargesError } = await ctx.supabase
+      .from("charges")
+      .select("id, client_id, project_id, currency, gross_minor, status")
+      .eq("organization_id", ctx.org.id)
+      .in("id", linkedLines.map((line) => line.chargeId as string));
+    if (linkedChargesError) return { error: linkedChargesError.message };
+    const chargeById = new Map((linkedCharges ?? []).map((charge) => [charge.id as string, charge]));
+    for (const line of linkedLines) {
+      const charge = chargeById.get(line.chargeId as string);
+      if (!charge || charge.status === "void") return { error: "A linked project charge is no longer available" };
+      if (
+        charge.client_id !== invoice.clientId ||
+        charge.project_id !== invoice.projectId ||
+        charge.currency !== invoice.currency
+      ) {
+        return { error: "A linked project charge no longer matches this invoice" };
+      }
+      const lineTotal = lineTotalMinor(line);
+      if (lineTotal !== BigInt(charge.gross_minor)) {
+        return { error: "A linked charge amount changed. Remove the line and create a fresh invoice." };
+      }
+    }
+  }
+
   const config = await loadOrgInvoiceConfigFor(ctx);
   const { data: orgRow, error: orgError } = await ctx.supabase
     .from("organizations")
@@ -807,8 +1005,36 @@ export async function issueInvoiceForContext(
 
   const issuedOn = new Date().toISOString().slice(0, 10);
   const feeBps = 0;
+  const createdChargeIds: string[] = [];
+  const rollbackIssuedCharges = async () => {
+    if (createdChargeIds.length === 0) return null;
+    await Promise.all([
+      ctx.supabase
+        .from("milestones")
+        .update({ charge_id: null, billed_at: null })
+        .eq("organization_id", ctx.org.id)
+        .in("charge_id", createdChargeIds),
+      ctx.supabase
+        .from("work_logs")
+        .update({ charge_id: null })
+        .eq("organization_id", ctx.org.id)
+        .in("charge_id", createdChargeIds),
+      ctx.supabase
+        .from("invoice_lines")
+        .update({ charge_id: null })
+        .eq("organization_id", ctx.org.id)
+        .in("charge_id", createdChargeIds),
+    ]);
+    const { error } = await ctx.supabase
+      .from("charges")
+      .delete()
+      .eq("organization_id", ctx.org.id)
+      .in("id", createdChargeIds);
+    return error;
+  };
 
   for (const line of invoice.lines) {
+    if (line.chargeId) continue;
     const grossMinor = lineTotalMinor({
       quantity: line.quantity,
       unitAmountMinor: line.unitAmountMinor,
@@ -844,14 +1070,70 @@ export async function issueInvoiceForContext(
       .single();
 
     if (chargeError || !charge) {
-      return { error: chargeError?.message ?? "Could not create charge for line" };
+      const rollbackError = await rollbackIssuedCharges();
+      return {
+        error: rollbackError
+          ? `Invoice was not issued, but earlier charge rows need review: ${rollbackError.message}`
+          : chargeError?.message ?? "Invoice was not issued. No charges were saved; try again.",
+      };
+    }
+    createdChargeIds.push(charge.id as string);
+
+    if (linkMilestone) {
+      const { data: milestoneLink, error: milestoneLinkError } = await ctx.supabase
+        .from("milestones")
+        .update({ charge_id: charge.id, billed_at: new Date().toISOString() })
+        .eq("id", linkMilestone)
+        .eq("organization_id", ctx.org.id)
+        .is("charge_id", null)
+        .neq("status", "cancelled")
+        .select("id")
+        .maybeSingle();
+      if (milestoneLinkError || !milestoneLink) {
+        const rollbackError = await rollbackIssuedCharges();
+        return {
+          error: rollbackError
+            ? `Invoice was not issued, but charge rollback needs review: ${rollbackError.message}`
+            : "Invoice was not issued. A milestone changed while you were editing; refresh and try again.",
+        };
+      }
     }
 
-    await ctx.supabase
+    if (linkWorkLog) {
+      const { data: workLogLink, error: workLogLinkError } = await ctx.supabase
+        .from("work_logs")
+        .update({ charge_id: charge.id })
+        .eq("id", linkWorkLog)
+        .eq("organization_id", ctx.org.id)
+        .is("charge_id", null)
+        .select("id")
+        .maybeSingle();
+      if (workLogLinkError || !workLogLink) {
+        const rollbackError = await rollbackIssuedCharges();
+        return {
+          error: rollbackError
+            ? `Invoice was not issued, but charge rollback needs review: ${rollbackError.message}`
+            : "Invoice was not issued. A work log changed while you were editing; refresh and try again.",
+        };
+      }
+    }
+
+    const { data: linkedLine, error: lineLinkError } = await ctx.supabase
       .from("invoice_lines")
       .update({ charge_id: charge.id })
       .eq("id", line.id)
-      .eq("organization_id", ctx.org.id);
+      .eq("organization_id", ctx.org.id)
+      .is("charge_id", null)
+      .select("id")
+      .maybeSingle();
+    if (lineLinkError || !linkedLine) {
+      const rollbackError = await rollbackIssuedCharges();
+      return {
+        error: rollbackError
+          ? `Invoice was not issued, but charge rollback needs review: ${rollbackError.message}`
+          : "Invoice was not issued. A line item changed while you were editing; refresh and try again.",
+      };
+    }
   }
 
   let brand = await resolveInvoiceBrand(orgSlug, undefined, ctx);
@@ -893,7 +1175,14 @@ export async function issueInvoiceForContext(
     .eq("id", invoiceId)
     .eq("organization_id", ctx.org.id);
 
-  if (error) return { error: error.message };
+  if (error) {
+    const rollbackError = await rollbackIssuedCharges();
+    return {
+      error: rollbackError
+        ? `Invoice was not issued, but charge rollback needs review: ${rollbackError.message}`
+        : `Invoice was not issued. No charges were saved; ${error.message}`,
+    };
+  }
 
   await ctx.supabase
     .from("organizations")
@@ -959,9 +1248,46 @@ export async function issueInvoiceForContext(
     actionLabel: "Open invoice",
   });
 
+  let warning: string | undefined;
+  if (createdChargeIds.length > 0 && invoice.projectId) {
+    const { data: project } = await ctx.supabase
+      .from("projects")
+      .select("earn_on")
+      .eq("id", invoice.projectId)
+      .eq("organization_id", ctx.org.id)
+      .maybeSingle();
+    const earnOn = project?.earn_on === "receipt" ? "receipt" : "charge";
+    if (earnOn === "charge") {
+      for (const chargeId of createdChargeIds) {
+        try {
+          const created = await ctx.supabase
+            .from("charges")
+            .select("net_minor, currency, charged_on")
+            .eq("id", chargeId)
+            .eq("organization_id", ctx.org.id)
+            .maybeSingle();
+          if (!created.data) continue;
+          await allocatePartnersForCharge(ctx, {
+            chargeId,
+            projectId: invoice.projectId,
+            netMinor: BigInt(created.data.net_minor),
+            currency: created.data.currency,
+            earnedOn: created.data.charged_on,
+            earnOn,
+          });
+        } catch (error) {
+          warning = error instanceof Error
+            ? `Invoice issued, but partner earnings need review: ${error.message}`
+            : "Invoice issued, but partner earnings need review.";
+        }
+      }
+    }
+  }
+
   revalidatePath(`/${orgSlug}/invoices/${invoiceId}`);
   revalidatePath(`/${orgSlug}/finance`);
-  return { ok: true as const, number };
+  if (invoice.projectId) revalidatePath(`/${orgSlug}/projects/${invoice.projectId}`);
+  return { ok: true as const, number, warning };
 }
 
 export async function issueInvoiceAction(

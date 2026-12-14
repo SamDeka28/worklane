@@ -1037,6 +1037,135 @@ export async function updateMilestoneAction(
   return { ok: true as const };
 }
 
+export async function setMilestoneAmountAction(
+  orgSlug: string,
+  milestoneId: string,
+  amount: string,
+) {
+  const ctx = await requireWritableOrg(orgSlug);
+  const { data: milestone, error: milestoneError } = await ctx.supabase
+    .from("milestones")
+    .select("id, project_id, charge_id")
+    .eq("id", milestoneId)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (milestoneError) return { error: milestoneError.message };
+  if (!milestone) return { error: "Milestone not found" };
+  if (milestone.charge_id) return { error: "This milestone is already billed" };
+
+  const project = await loadProjectRow(ctx, milestone.project_id);
+  if (!project) return { error: "Project not found" };
+  const currency = await loadClientCurrency(ctx, project.client_id);
+  if (!currency) return { error: "Client not found" };
+
+  let amountMinor: bigint;
+  try {
+    amountMinor = parseMajorToMinor(amount, currency);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Enter a valid amount" };
+  }
+  if (amountMinor <= BigInt(0)) return { error: "Amount must be greater than zero" };
+
+  const { data: updated, error } = await ctx.supabase
+    .from("milestones")
+    .update({ amount_minor: amountMinor.toString() })
+    .eq("id", milestoneId)
+    .eq("organization_id", ctx.org.id)
+    .is("charge_id", null)
+    .select("id")
+    .maybeSingle();
+  if (error) return { error: error.message };
+  if (!updated) return { error: "This milestone was billed while you were editing it" };
+
+  revalidatePath(`/${orgSlug}/projects/${project.id}`);
+  revalidatePath(`/${orgSlug}/finance`);
+  return { ok: true as const };
+}
+
+export async function setMilestoneAmountsAction(
+  orgSlug: string,
+  projectId: string,
+  entries: { milestoneId: string; amount: string }[],
+) {
+  const ctx = await requireWritableOrg(orgSlug);
+  const project = await loadProjectRow(ctx, projectId);
+  if (!project) return { error: "Project not found" };
+  const currency = await loadClientCurrency(ctx, project.client_id);
+  if (!currency) return { error: "Client not found" };
+  const uniqueIds = new Set(entries.map((entry) => entry.milestoneId));
+  if (entries.length === 0 || uniqueIds.size !== entries.length) {
+    return { error: "Choose at least one unique milestone" };
+  }
+
+  const prepared: { milestoneId: string; amountMinor: bigint; previousMinor: string | number | null }[] = [];
+  for (const entry of entries) {
+    let amountMinor: bigint;
+    try {
+      amountMinor = parseMajorToMinor(entry.amount, currency);
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Enter a valid amount" };
+    }
+    if (amountMinor <= BigInt(0)) return { error: "Each amount must be greater than zero" };
+    const { data: milestone, error } = await ctx.supabase
+      .from("milestones")
+      .select("id, amount_minor, charge_id, status")
+      .eq("id", entry.milestoneId)
+      .eq("organization_id", ctx.org.id)
+      .eq("project_id", projectId)
+      .maybeSingle();
+    if (error) return { error: error.message };
+    if (!milestone) return { error: "A milestone was not found in this project" };
+    if (milestone.charge_id || milestone.status === "cancelled") {
+      return { error: "One milestone is billed or cancelled. Refresh and review the list." };
+    }
+    prepared.push({
+      milestoneId: milestone.id as string,
+      amountMinor,
+      previousMinor: milestone.amount_minor as string | number | null,
+    });
+  }
+
+  const updated: typeof prepared = [];
+  for (const item of prepared) {
+    const { data, error } = await ctx.supabase
+      .from("milestones")
+      .update({ amount_minor: item.amountMinor.toString() })
+      .eq("id", item.milestoneId)
+      .eq("organization_id", ctx.org.id)
+      .eq("project_id", projectId)
+      .is("charge_id", null)
+      .neq("status", "cancelled")
+      .select("id")
+      .maybeSingle();
+    if (error || !data) {
+      let rollbackFailed = false;
+      for (const prior of updated) {
+        const { error: rollbackError } = await ctx.supabase
+          .from("milestones")
+          .update({ amount_minor: prior.previousMinor })
+          .eq("id", prior.milestoneId)
+          .eq("organization_id", ctx.org.id)
+          .eq("project_id", projectId)
+          .is("charge_id", null);
+        if (rollbackError) rollbackFailed = true;
+      }
+      return {
+        error: rollbackFailed
+          ? "Some amounts saved but could not all be restored. Review the milestone list before continuing."
+          : "No amounts saved. A milestone changed while you were editing; refresh and try again.",
+      };
+    }
+    updated.push(item);
+  }
+
+  await recordActivity(ctx, "priced", "project", projectId, {
+    milestone_ids: updated.map((item) => item.milestoneId),
+  });
+  revalidatePath(`/${orgSlug}/projects/${projectId}`);
+  revalidatePath(`/${orgSlug}/finance`);
+  return { ok: true as const, updated: updated.length };
+}
+
 export async function createTaskFromMilestoneAction(orgSlug: string, milestoneId: string) {
   const ctx = await requireWritableOrg(orgSlug);
   const { data: milestone, error: milestoneError } = await ctx.supabase
@@ -1397,6 +1526,7 @@ export async function billMilestoneForContext(
 
   if (!milestone) return { error: "Milestone not found" };
   if (milestone.charge_id) return { error: "This milestone is already billed" };
+  if (milestone.status === "cancelled") return { error: "Cancelled milestones cannot be billed" };
   if (milestone.amount_minor == null) {
     return { error: "Set an amount before billing this milestone" };
   }
@@ -1441,16 +1571,31 @@ export async function billMilestoneForContext(
     return { error: error?.message ?? "Could not post the milestone charge" };
   }
 
-  const { error: updateError } = await ctx.supabase
+  const { data: linkedMilestone, error: updateError } = await ctx.supabase
     .from("milestones")
     .update({
       charge_id: charge.id,
       billed_at: new Date().toISOString(),
     })
     .eq("id", milestone.id)
-    .eq("organization_id", ctx.org.id);
+    .eq("organization_id", ctx.org.id)
+    .is("charge_id", null)
+    .neq("status", "cancelled")
+    .select("id")
+    .maybeSingle();
 
-  if (updateError) return { error: updateError.message };
+  let warning: string | undefined;
+  if (updateError || !linkedMilestone) {
+    const { error: rollbackError } = await ctx.supabase
+      .from("charges")
+      .delete()
+      .eq("id", charge.id)
+      .eq("organization_id", ctx.org.id);
+    if (!rollbackError) {
+      return { error: "This milestone changed before billing finished. No charge was saved; refresh and try again." };
+    }
+    warning = "The charge was posted, but the milestone link needs attention. Open project Money to review it.";
+  }
 
   try {
     await allocatePartnersForCharge(ctx, {
@@ -1462,12 +1607,10 @@ export async function billMilestoneForContext(
       earnOn: project.earn_on === "receipt" ? "receipt" : "charge",
     });
   } catch (allocError) {
-    return {
-      error:
-        allocError instanceof Error
-          ? allocError.message
-          : "Billed, but partner earnings failed",
-    };
+    const allocationWarning = `Charge posted, but partner earnings need review: ${
+      allocError instanceof Error ? allocError.message : "allocation failed"
+    }`;
+    warning = warning ? `${warning} ${allocationWarning}` : allocationWarning;
   }
 
   await recordActivity(ctx, "charged", "client", project.client_id, {
@@ -1476,10 +1619,13 @@ export async function billMilestoneForContext(
     project_id: project.id,
   });
   revalidatePath(`/${orgSlug}`);
+  revalidatePath(`/${orgSlug}/finance`);
+  revalidatePath(`/${orgSlug}/projects/${project.id}`);
   return {
     ok: true as const,
     chargeId: charge.id as string,
     projectId: project.id as string,
+    warning,
   };
 }
 

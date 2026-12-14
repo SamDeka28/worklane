@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { cn } from "@/lib/utils";
 import { Stat } from "@/components/studio/chrome";
+import type { IsoCurrency } from "@/shared/money";
 
 export type MoneySlice = {
   label: string;
@@ -149,9 +150,11 @@ function ProjectMoneyTooltip({
 /** Recharts grouped bars — collected / due / unbilled per project. */
 export function ProjectMoneyCurves({
   rows,
+  currency = "USD",
   className,
 }: {
   rows: ProjectMoneyRow[];
+  currency?: IsoCurrency;
   className?: string;
 }) {
   const router = useRouter();
@@ -243,7 +246,7 @@ export function ProjectMoneyCurves({
               width={44}
               tick={{ fill: "currentColor", fontSize: 11 }}
               className="text-muted-foreground"
-              tickFormatter={(value: number) => formatAxisMoney(value)}
+              tickFormatter={(value: number) => formatAxisMoney(value, currency)}
             />
             <Tooltip
               cursor={{ fill: "currentColor", className: "text-muted/40", opacity: 0.35 }}
@@ -283,12 +286,14 @@ function formatMajor(value: number) {
   }).format(value);
 }
 
-function formatAxisMoney(value: number) {
-  if (!Number.isFinite(value) || value === 0) return "$0";
-  if (Math.abs(value) >= 1000) {
-    return `$${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}k`;
-  }
-  return `$${Math.round(value)}`;
+function formatAxisMoney(value: number, currency: IsoCurrency) {
+  if (!Number.isFinite(value)) return "–";
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(value);
 }
 
 /** @deprecated Prefer ProjectMoneyCurves. */

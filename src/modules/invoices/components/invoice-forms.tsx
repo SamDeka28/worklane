@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useOptimistic, useState } from "react";
+import Link from "next/link";
 import { useActionProgress as useTransition } from "@/components/studio/use-action-progress";
 import {
   Check,
@@ -25,6 +26,7 @@ import {
   addInvoiceLineAction,
   applyInvoiceTemplateAction,
   createDraftInvoiceAction,
+  createOrOpenInvoiceForChargeAction,
   deleteInvoiceLineAction,
   updateInvoiceAction,
   updateInvoiceBillToAction,
@@ -194,6 +196,70 @@ export function CreateInvoiceDialog({
         </Button>
       </form>
     </ActionSheet>
+  );
+}
+
+export function CreateInvoiceForChargeButton({
+  orgSlug,
+  chargeId,
+  invoice,
+}: {
+  orgSlug: string;
+  chargeId: string;
+  invoice?: { id: string; number: string; status: string; sentAt: string | null };
+}) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const invoiceState = invoice
+    ? invoice.status === "draft"
+      ? "Draft"
+      : invoice.status === "void"
+        ? "Void"
+        : invoice.status === "paid"
+          ? "Paid"
+          : invoice.status === "partially_paid"
+            ? "Part paid"
+            : invoice.status === "overdue"
+              ? "Overdue"
+              : invoice.sentAt
+                ? "Sent"
+                : "Ready to send"
+    : null;
+  if (invoice) {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        nativeButton={false}
+        render={<Link href={`/${orgSlug}/invoices/${invoice.id}`} />}
+      >
+        <ReceiptText className="size-3.5" />
+        {invoice.number} · {invoiceState}
+      </Button>
+    );
+  }
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      disabled={pending}
+      onClick={() => {
+        start(async () => {
+          const result = await createOrOpenInvoiceForChargeAction(orgSlug, chargeId);
+          if (result.error) {
+            toast.error(result.error);
+            return;
+          }
+          toast.success(result.existing ? "Invoice opened" : "Draft invoice created");
+          router.push(`/${orgSlug}/invoices/${result.id}`);
+        });
+      }}
+    >
+      <ReceiptText className="size-3.5" />
+      {pending ? "Opening…" : "Invoice"}
+    </Button>
   );
 }
 
@@ -434,15 +500,21 @@ export function InvoiceLineEditor({
             <span className="shrink-0 text-sm font-semibold tabular-nums">
               {formatMoney({ amountMinor: lineTotalMinor(line), currency: invoice.currency })}
             </span>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              aria-label={`Edit ${line.description}`}
-              onClick={() => setEditingId(line.id)}
-            >
-              <Pencil className="size-3.5" />
-            </Button>
+            {line.chargeId ? (
+              <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] text-muted-foreground">
+                Project charge
+              </span>
+            ) : (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={`Edit ${line.description}`}
+                onClick={() => setEditingId(line.id)}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+            )}
             <Button
               type="button"
               size="icon-sm"

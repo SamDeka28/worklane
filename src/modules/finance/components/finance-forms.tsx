@@ -14,17 +14,54 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { cn } from "@/lib/utils";
 import { createChargeAction, recordPaymentAction } from "@/modules/finance/actions";
+import { billMilestoneAction } from "@/modules/delivery/actions";
 import { DeductionField } from "@/modules/delivery/components/deduction-field";
 import type { DeductionOption } from "@/modules/delivery/deductions";
 import type { CollectTarget } from "@/modules/finance/presentation";
 import { formatMoney, netFromGross, parseMajorToMinor, type IsoCurrency } from "@/shared/money";
 
 type ClientOption = { id: string; name: string; currency: string };
+type ProjectOption = { id: string; clientId: string; name: string };
+
+export function PostMilestoneChargeButton({
+  orgSlug,
+  milestoneId,
+}: {
+  orgSlug: string;
+  milestoneId: string;
+}) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      disabled={pending}
+      onClick={() => {
+        start(async () => {
+          const result = await billMilestoneAction(orgSlug, milestoneId);
+          if (result.error) {
+            toast.error(result.error);
+            return;
+          }
+          toast.success("Charge posted to the project and finance ledger");
+          router.refresh();
+        });
+      }}
+    >
+      {pending ? "Posting…" : "Post charge"}
+    </Button>
+  );
+}
 
 export function CreateChargeDialog({
   orgSlug,
   clients,
+  projects = [],
   defaultClientId,
+  defaultProjectId,
   defaultGross,
   defaultFeeBps = "500",
   deductions = [],
@@ -39,7 +76,9 @@ export function CreateChargeDialog({
 }: {
   orgSlug: string;
   clients: ClientOption[];
+  projects?: ProjectOption[];
   defaultClientId?: string;
+  defaultProjectId?: string;
   defaultGross?: string;
   defaultFeeBps?: string;
   deductions?: DeductionOption[];
@@ -59,6 +98,8 @@ export function CreateChargeDialog({
   const [pending, start] = useTransition();
   const selected = defaultClientId ?? clients[0]?.id ?? "";
   const [clientId, setClientId] = useState(selected);
+  const [projectId, setProjectId] = useState(defaultProjectId ?? "");
+  const clientProjects = projects.filter((project) => project.clientId === clientId);
   const [gross, setGross] = useState(defaultGross ?? "");
   const [feeBps, setFeeBps] = useState(defaultFeeBps);
   const currency = (clients.find((client) => client.id === clientId)?.currency ??
@@ -132,7 +173,10 @@ export function CreateChargeDialog({
             name="client_id"
             required
             value={clientId}
-            onChange={(event) => setClientId(event.target.value)}
+            onChange={(event) => {
+              setClientId(event.target.value);
+              setProjectId("");
+            }}
           >
             {clients.map((client) => (
               <option key={client.id} value={client.id}>
@@ -141,6 +185,21 @@ export function CreateChargeDialog({
             ))}
           </NativeSelect>
         </Field>
+        {projects.length > 0 ? (
+          <Field label="Project" htmlFor="project_id" hint="Link this charge to the project it belongs to.">
+            <NativeSelect
+              id="project_id"
+              name="project_id"
+              value={projectId}
+              onChange={(event) => setProjectId(event.target.value)}
+            >
+              <option value="">No project</option>
+              {clientProjects.map((project) => (
+                <option key={project.id} value={project.id}>{project.name}</option>
+              ))}
+            </NativeSelect>
+          </Field>
+        ) : null}
         <Field label="Gross" htmlFor="gross">
           <Input
             id="gross"

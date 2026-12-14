@@ -208,4 +208,18 @@ describe("project next step", () => {
     expect(step.tab).toBe("milestones");
     expect(step.cta).toBe("Add milestone");
   });
+
+  it("asks milestone projects to price unbilled milestones before posting charges", () => {
+    const step = projectNextStep({
+      billingMode: "milestones",
+      logCount: 0,
+      openTasks: 8,
+      unbilledMilestones: 0,
+      milestonesNeedingAmount: 3,
+      outstandingMinor: BigInt(0),
+      milestoneCount: 3,
+    });
+    expect(step.tab).toBe("money");
+    expect(step.cta).toBe("Set amounts");
+  });
 });

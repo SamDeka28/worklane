@@ -150,6 +150,46 @@ export async function listInvoices(orgSlug: string): Promise<InvoiceRecord[]> {
   );
 }
 
+export async function listProjectInvoiceLinks(
+  orgSlug: string,
+  projectId: string,
+): Promise<Record<string, { id: string; number: string; status: InvoiceStatus; sentAt: string | null }>> {
+  const ctx = await requireOrg(orgSlug);
+  if (!ctx.org.modules.finance) return {};
+  const { data: invoices, error: invoiceError } = await ctx.supabase
+    .from("invoices")
+    .select("id, number, status, sent_at, created_at")
+    .eq("organization_id", ctx.org.id)
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false });
+  if (invoiceError) throw new Error(invoiceError.message);
+  const invoiceById = new Map(
+    (invoices ?? []).map((invoice) => [invoice.id as string, {
+      id: invoice.id as string,
+      number: invoice.number as string,
+      status: isInvoiceStatus(invoice.status) ? invoice.status : "draft",
+      sentAt: invoice.sent_at as string | null,
+    }]),
+  );
+  if (invoiceById.size === 0) return {};
+
+  const { data: lines, error: linesError } = await ctx.supabase
+    .from("invoice_lines")
+    .select("invoice_id, charge_id")
+    .eq("organization_id", ctx.org.id)
+    .in("invoice_id", [...invoiceById.keys()])
+    .not("charge_id", "is", null);
+  if (linesError) throw new Error(linesError.message);
+
+  const result: Record<string, { id: string; number: string; status: InvoiceStatus; sentAt: string | null }> = {};
+  for (const line of lines ?? []) {
+    const chargeId = line.charge_id as string | null;
+    const invoice = invoiceById.get(line.invoice_id as string);
+    if (chargeId && invoice && !result[chargeId]) result[chargeId] = invoice;
+  }
+  return result;
+}
+
 export async function getInvoice(
   orgSlug: string,
   invoiceId: string,

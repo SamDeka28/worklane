@@ -37,12 +37,14 @@ export function CreateClientDialog({
   hideTrigger = false,
   returnHref,
   defaultCurrency = "USD",
+  multiCurrency = true,
 }: {
   orgSlug: string;
   defaultOpen?: boolean;
   hideTrigger?: boolean;
   returnHref?: string;
   defaultCurrency?: string;
+  multiCurrency?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(defaultOpen);
@@ -99,9 +101,11 @@ export function CreateClientDialog({
         <Field label="Name" htmlFor="name">
           <Input id="name" name="name" required placeholder="Latisha, RNPL…" />
         </Field>
-        <Field label="Currency" htmlFor="currency">
-          <CurrencySelect id="currency" defaultValue={defaultCurrency} />
-        </Field>
+        {multiCurrency ? (
+          <Field label="Currency" htmlFor="currency">
+            <CurrencySelect id="currency" defaultValue={defaultCurrency} />
+          </Field>
+        ) : <input type="hidden" name="currency" value={defaultCurrency} />}
         <SoftDocField
           label="Internal notes"
           name="notes"

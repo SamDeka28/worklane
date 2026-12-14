@@ -78,9 +78,26 @@ export async function updateOrgAction(orgSlug: string, formData: FormData) {
     return { error: "Pick a supported currency" };
   }
 
+  const multiCurrency = formData.get("multi_currency") === "on";
+  const { data: existingOrg, error: settingsError } = await ctx.supabase
+    .from("organizations")
+    .select("settings")
+    .eq("id", ctx.org.id)
+    .single();
+  if (settingsError) return { error: settingsError.message };
+  const settings = existingOrg.settings && typeof existingOrg.settings === "object"
+    ? existingOrg.settings as Record<string, unknown>
+    : {};
+  const features = settings.features && typeof settings.features === "object"
+    ? settings.features as Record<string, unknown>
+    : {};
   const { error } = await ctx.supabase
     .from("organizations")
-    .update({ name, default_currency: currency })
+    .update({
+      name,
+      default_currency: currency,
+      settings: { ...settings, features: { ...features, multiCurrency } },
+    })
     .eq("id", ctx.org.id);
 
   if (error) {

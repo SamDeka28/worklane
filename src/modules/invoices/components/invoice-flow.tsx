@@ -144,7 +144,8 @@ export function IssueInvoiceButton({
             toast.error(result.error);
             return;
           }
-          toast.success(`Issued ${result.number ?? "invoice"}`);
+          if (result.warning) toast.warning(result.warning);
+          else toast.success(`Issued ${result.number ?? "invoice"}`);
           setConfirmDouble(false);
         });
       }}

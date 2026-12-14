@@ -5,6 +5,45 @@ import type {
   PartnerEarningSource,
   PartnerSettlementSource,
 } from "@/modules/partners/types";
+import { asIsoCurrency, type IsoCurrency } from "@/shared/money";
+
+export function partnerBalancesByCurrency<Partner extends {
+  partnerId: string;
+  name: string;
+  kind: string;
+  active: boolean;
+}>(input: {
+  partners: readonly Partner[];
+  allocations: readonly { partnerId: string; currency: string; earnedMinor: bigint }[];
+  settlements: readonly { partnerId: string; currency: string; amountMinor: bigint }[];
+  defaultCurrency: IsoCurrency;
+}) {
+  return input.partners.flatMap((partner) => {
+    const currencies = new Set<string>();
+    input.allocations.filter((row) => row.partnerId === partner.partnerId)
+      .forEach((row) => currencies.add(row.currency));
+    input.settlements.filter((row) => row.partnerId === partner.partnerId)
+      .forEach((row) => currencies.add(row.currency));
+    if (currencies.size === 0) currencies.add(input.defaultCurrency);
+
+    return [...currencies].sort().map((rawCurrency) => {
+      const currency = asIsoCurrency(rawCurrency);
+      const earnedMinor = input.allocations
+        .filter((row) => row.partnerId === partner.partnerId && row.currency === rawCurrency)
+        .reduce((sum, row) => sum + row.earnedMinor, BigInt(0));
+      const settledMinor = input.settlements
+        .filter((row) => row.partnerId === partner.partnerId && row.currency === rawCurrency)
+        .reduce((sum, row) => sum + row.amountMinor, BigInt(0));
+      return {
+        ...partner,
+        currency,
+        earnedMinor,
+        settledMinor,
+        payableMinor: earnedMinor - settledMinor,
+      };
+    });
+  });
+}
 
 /** F5/F12: split net (or receipt slice) across partner share_bps. */
 export function allocateEarned(

@@ -608,36 +608,46 @@ export async function recordPartnerSettlementForContext(
     return { error: error instanceof Error ? error.message : "Enter a valid amount" };
   }
   if (amountMinor <= BigInt(0)) return { error: "Amount must be greater than zero" };
-  const { data, error } = await ctx.supabase
-    .from("partner_settlements")
-    .insert({
-      organization_id: ctx.org.id,
-      partner_id: partnerId,
-      amount_minor: amountMinor.toString(),
-      currency,
-      settled_on: settledOn,
-      method,
-      memo,
-      status: "posted",
-      created_by: ctx.userId,
-    })
-    .select("id")
-    .single();
-  if (error || !data) return { error: error?.message ?? "Could not record settlement" };
+
+  const { data: partner, error: partnerError } = await ctx.supabase
+    .from("partners")
+    .select("id, name, user_id")
+    .eq("id", partnerId)
+    .eq("organization_id", ctx.org.id)
+    .maybeSingle();
+  if (partnerError || !partner) return { error: "Choose a partner in this studio" };
+
+  const { data, error } = await ctx.supabase.rpc("post_partner_settlement", {
+    p_org_id: ctx.org.id,
+    p_partner_id: partnerId,
+    p_amount_minor: amountMinor.toString(),
+    p_currency: currency,
+    p_settled_on: settledOn,
+    p_method: method,
+    p_memo: memo,
+  });
+  if (error) {
+    if (error.code === "23514" && error.details) {
+      const availableMinor = BigInt(error.details);
+      return {
+        error: availableMinor > BigInt(0)
+          ? `The available ${currency} balance is ${formatMoney({ amountMinor: availableMinor, currency })}.`
+          : `There is no ${currency} balance available to settle for this partner.`,
+      };
+    }
+    return { error: error.message || "Could not record settlement" };
+  }
+  const posted = (Array.isArray(data) ? data[0] : data) as { settlement_id?: string } | null;
+  const settlementId = posted?.settlement_id;
+  if (!settlementId) return { error: "Could not confirm the settlement was recorded" };
   await ctx.supabase.from("activities").insert({
     organization_id: ctx.org.id,
     actor_id: ctx.userId,
     verb: "settled",
     entity_type: "partner",
     entity_id: partnerId,
-    metadata: { settlement_id: data.id, amount_minor: amountMinor.toString() },
+    metadata: { settlement_id: settlementId, amount_minor: amountMinor.toString(), currency },
   });
-  const { data: partner } = await ctx.supabase
-    .from("partners")
-    .select("name, user_id")
-    .eq("id", partnerId)
-    .eq("organization_id", ctx.org.id)
-    .maybeSingle();
   await notify({
     recipients: [partner?.user_id as string | null],
     organizationId: ctx.org.id,
@@ -647,7 +657,7 @@ export async function recordPartnerSettlementForContext(
     body: `${ctx.org.name} recorded a settlement on ${settledOn}${memo ? ` · ${memo}` : ""}.`,
     href: `/${orgSlug}/partners`,
     actorId: ctx.userId,
-    entity: { type: "partner_settlement", id: data.id as string },
+    entity: { type: "partner_settlement", id: settlementId },
     actionLabel: "View balance",
     ownerCopy: {
       title: `Payout recorded for ${(partner?.name as string | undefined) ?? "a partner"}: ${formatMoney({ amountMinor, currency })}`,
@@ -655,7 +665,8 @@ export async function recordPartnerSettlementForContext(
     },
   });
   revalidatePath(`/${orgSlug}/partners`);
-  return { id: data.id as string, settled: true as const };
+  revalidatePath(`/${orgSlug}/finance`);
+  return { id: settlementId, settled: true as const };
 }
 
 export async function voidPartnerSettlementForContext(

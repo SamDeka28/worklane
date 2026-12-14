@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Pencil } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Workbench } from "@/components/studio/composer";
 import { AvatarMark, SoftCard } from "@/components/studio/chrome";
 import {
@@ -102,6 +102,7 @@ export function PartnersBalancesWorkbench({
   canInvite,
   canDelete = false,
   initialPartnerId,
+  initialCurrency,
 }: {
   orgSlug: string;
   balances: PartnerBalanceRow[];
@@ -112,21 +113,30 @@ export function PartnersBalancesWorkbench({
   canInvite: boolean;
   canDelete?: boolean;
   initialPartnerId?: string;
+  initialCurrency?: IsoCurrency;
 }) {
+  const balanceKey = (row: PartnerBalanceRow) => `${row.partnerId}:${row.currency}`;
   const partnersById = useMemo(
     () => new Map(partners.map((partner) => [partner.id, partner])),
     [partners],
   );
 
-  const defaultId =
-    initialPartnerId && balances.some((row) => row.partnerId === initialPartnerId)
-      ? initialPartnerId
-      : balances.find((row) => BigInt(row.payableMinor) > BigInt(0))?.partnerId ??
-        balances[0]?.partnerId;
+  const initialBalance = initialPartnerId
+    ? balances.find(
+        (row) => row.partnerId === initialPartnerId &&
+          (!initialCurrency || row.currency === initialCurrency),
+      )
+    : undefined;
+  const defaultBalance =
+    initialBalance ??
+    balances.find((row) => BigInt(row.payableMinor) > BigInt(0)) ??
+    balances[0];
+  const defaultId = defaultBalance ? balanceKey(defaultBalance) : undefined;
 
   const [selectedId, setSelectedId] = useState<string | undefined>(defaultId);
+  useEffect(() => setSelectedId(defaultId), [defaultId]);
 
-  const selected = balances.find((row) => row.partnerId === selectedId) ?? balances[0];
+  const selected = balances.find((row) => balanceKey(row) === selectedId) ?? balances[0];
   const selectedPartner = selected
     ? partnersById.get(selected.partnerId)
     : undefined;
@@ -155,12 +165,12 @@ export function PartnersBalancesWorkbench({
           const partner = partnersById.get(row.partnerId);
           const invite = findInvite(partner, pendingInvites);
           const status = loginStatusFor(partner, invite);
-          const active = selected?.partnerId === row.partnerId;
+          const active = selectedId === balanceKey(row);
           const payable = BigInt(row.payableMinor);
 
           return (
             <DenseRow
-              key={row.partnerId}
+              key={balanceKey(row)}
               className={
                 active
                   ? "cursor-pointer bg-muted/60 ring-1 ring-inset ring-lane-blue/30"
@@ -171,7 +181,7 @@ export function PartnersBalancesWorkbench({
                 <button
                   type="button"
                   className="flex min-w-0 w-full items-start gap-3 text-left"
-                  onClick={() => setSelectedId(row.partnerId)}
+                  onClick={() => setSelectedId(balanceKey(row))}
                 >
                   <AvatarMark name={row.name} size="sm" />
                   <div className="min-w-0">
@@ -182,6 +192,7 @@ export function PartnersBalancesWorkbench({
                     <p className="mt-1 truncate text-xs text-muted-foreground">
                       {partner?.email ?? "No email"}
                       <span className="capitalize"> · {row.kind}</span>
+                      <span> · {row.currency}</span>
                     </p>
                   </div>
                 </button>
@@ -205,7 +216,7 @@ export function PartnersBalancesWorkbench({
                   {canWrite && payable > BigInt(0) ? (
                     <RecordSettlementDialog
                       orgSlug={orgSlug}
-                      partners={partners}
+                      partners={partner ? [partner] : []}
                       defaultCurrency={row.currency}
                       defaultPartnerId={row.partnerId}
                       defaultAmount={formatMoney({
@@ -342,7 +353,7 @@ export function PartnersBalancesWorkbench({
                   <div className="mt-3">
                     <RecordSettlementDialog
                       orgSlug={orgSlug}
-                      partners={partners}
+                      partners={[selectedPartner]}
                       defaultCurrency={selected.currency}
                       defaultPartnerId={selected.partnerId}
                       defaultAmount={formatMoney({

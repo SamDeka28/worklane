@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { PageShell } from "@/components/studio/composer";
 import {
+  FilterChip,
+  FilterChips,
   NextStepCard,
   StudioToolbar,
   WorkSurface,
@@ -25,7 +27,7 @@ import {
 } from "@/modules/crm/types";
 import { projectMoneyStats } from "@/modules/delivery/board";
 import { listProjectBoard } from "@/modules/delivery/queries";
-import { moneyLabel } from "@/modules/finance/ledger";
+import { clientMoneySnapshot, moneyLabel } from "@/modules/finance/ledger";
 import { dueThisMonthMinor, groupChargesByClient } from "@/modules/finance/presentation";
 import { loadMonthlyStatements, loadOrgDashboard, loadOrgFinance } from "@/modules/finance/queries";
 import { requireOrg } from "@/modules/identity/org";
@@ -33,7 +35,7 @@ import { canAccessModule, canSeeMoney } from "@/modules/identity/permissions";
 import { loadOpsQueue } from "@/modules/ops/queries";
 import { loadPartnerBalances, loadUserPartnerEarnings } from "@/modules/partners/queries";
 import { JOURNEY } from "@/shared/journey-copy";
-import { formatMoney, type IsoCurrency } from "@/shared/money";
+import { asIsoCurrency, formatMoney, type IsoCurrency } from "@/shared/money";
 
 function activityCopy(verb: string, clientName: string | null, entityType?: string) {
   const who = clientName ?? "a client";
@@ -101,14 +103,16 @@ function earningsLabel(
 ) {
   if (totals.length === 0) return moneyLabel(BigInt(0), fallback);
   return totals
-    .map((row) => moneyLabel(row.amountMinor, row.currency))
+    .map((row) => `${moneyLabel(row.amountMinor, row.currency)} ${row.currency}`)
     .join(" · ");
 }
 
 export default async function DashboardPage({
   params,
+  searchParams,
 }: PageProps<"/[orgSlug]">) {
   const { orgSlug } = await params;
+  const query = await searchParams;
   const ctx = await requireOrg(orgSlug);
   const seeMoney = canSeeMoney(ctx.permissions);
   const seePartners = canAccessModule(ctx.permissions, "partners");
@@ -125,7 +129,7 @@ export default async function DashboardPage({
     leads,
     leadStages,
     opsQueueRaw,
-    statements,
+    defaultStatements,
     activityRows,
     myEarnings,
   ] = await Promise.all([
@@ -179,13 +183,29 @@ export default async function DashboardPage({
 
   const stages = stagesOrDefault(leadStages);
   const emptyStudio = clients.length === 0;
-  const doNext = opsQueue[0] ?? null;
-  const currency = seeMoney ? dash.currency : ctx.org.defaultCurrency;
+  const availableCurrencies = [...new Set([
+    ctx.org.defaultCurrency,
+    ...board.map((row) => row.project.currency),
+    ...(finance?.charges.map((charge) => charge.currency) ?? []),
+    ...(finance?.payments.map((payment) => payment.currency) ?? []),
+  ])].sort() as IsoCurrency[];
+  const requestedCurrency = asIsoCurrency(typeof query.currency === "string" ? query.currency : "", ctx.org.defaultCurrency);
+  const currency = seeMoney && ctx.org.features.multiCurrency && availableCurrencies.includes(requestedCurrency)
+    ? requestedCurrency
+    : ctx.org.defaultCurrency;
+  const doNext = opsQueue.find((item) => !item.currency || item.currency === currency) ?? null;
+  const selectedCharges = finance?.charges.filter((charge) => charge.currency === currency) ?? [];
+  const selectedChargeIds = new Set(selectedCharges.map((charge) => charge.id));
+  const selectedPayments = finance?.payments.filter((payment) => payment.currency === currency) ?? [];
+  const selectedAllocations = finance?.allocations.filter((allocation) => selectedChargeIds.has(allocation.chargeId)) ?? [];
+  const moneySnapshot = finance
+    ? clientMoneySnapshot(selectedCharges, selectedPayments, selectedAllocations)
+    : null;
+  const monthDueMinor = dueThisMonthMinor(selectedCharges.filter((charge) => charge.status !== "void"));
+  const statements = currency === ctx.org.defaultCurrency
+    ? defaultStatements
+    : seeMoney ? await loadMonthlyStatements(orgSlug, months, undefined, currency) : [];
 
-  const monthDueMinor =
-    finance != null
-      ? dueThisMonthMinor(finance.charges.filter((charge) => charge.status !== "void"))
-      : BigInt(0);
 
   const projectRows =
     finance != null
@@ -206,30 +226,39 @@ export default async function DashboardPage({
           .sort((a, b) => Number(b.money.remainingMinor - a.money.remainingMinor))
       : [];
 
-  const orgRemaining = projectRows.reduce(
-    (sum, row) => sum + row.money.remainingMinor,
-    BigInt(0),
-  );
+  const orgRemaining = projectRows
+    .filter((row) => row.project.currency === currency)
+    .reduce((sum, row) => sum + row.money.remainingMinor, BigInt(0));
   const unbilledMinor =
-    finance != null && orgRemaining > finance.snapshot.outstandingMinor
-      ? orgRemaining - finance.snapshot.outstandingMinor
+    finance != null && orgRemaining > (moneySnapshot?.outstandingMinor ?? BigInt(0))
+      ? orgRemaining - (moneySnapshot?.outstandingMinor ?? BigInt(0))
       : BigInt(0);
 
   const activeProjects = board.filter(
     (row) => row.project.status === "active" || row.project.status === "planning",
   ).length;
   const openTasks = board.reduce((sum, row) => sum + row.openTasks, 0);
-  const partnerPayable =
-    seeMoney && seePartners
-      ? balances
-          .filter((row) => row.active)
-          .reduce((sum, row) => sum + row.payableMinor, BigInt(0))
-      : BigInt(0);
+  const partnerPayableByCurrency = new Map<IsoCurrency, bigint>();
+  if (seeMoney && seePartners) {
+    for (const row of balances) {
+      if (!row.active) continue;
+      partnerPayableByCurrency.set(
+        row.currency,
+        (partnerPayableByCurrency.get(row.currency) ?? BigInt(0)) + row.payableMinor,
+      );
+    }
+  }
+  const partnerPayableRows = [...partnerPayableByCurrency]
+    .filter(([code]) => code === currency)
+    .map(([code, amountMinor]) => ({ currency: code, amountMinor }));
+  if (seeMoney && seePartners && partnerPayableRows.length === 0) {
+    partnerPayableRows.push({ currency, amountMinor: BigInt(0) });
+  }
 
   const owingGroups =
     finance != null
       ? groupChargesByClient(
-          finance.charges.filter(
+          selectedCharges.filter(
             (charge) => charge.status !== "void" && charge.outstandingMinor > BigInt(0),
           ),
           names,
@@ -238,7 +267,7 @@ export default async function DashboardPage({
 
   const pipelineStages = openPipelineStages(stages);
   const openLeads = leads.filter((lead) => !isClosedStage(lead.stage, stages));
-  const pipelineValue = openLeads.reduce(
+  const pipelineValue = openLeads.filter((lead) => lead.currency === currency).reduce(
     (sum, lead) => sum + (lead.estimatedValueMinor ?? BigInt(0)),
     BigInt(0),
   );
@@ -270,6 +299,13 @@ export default async function DashboardPage({
     <WorkSurface variant="panel">
       <StudioToolbar purpose={JOURNEY.home.purpose} />
       <PageShell className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-5 pt-1 sm:gap-5 sm:px-6 sm:pb-6">
+      {seeMoney && ctx.org.features.multiCurrency && availableCurrencies.length > 1 ? (
+        <FilterChips className="px-4 pb-2 sm:px-6">
+          {availableCurrencies.map((code) => (
+            <FilterChip key={code} href={`/${orgSlug}?currency=${code}`} active={currency === code}>{code}</FilterChip>
+          ))}
+        </FilterChips>
+      ) : null}
       {emptyStudio ? (
         <EmptyState icon={seeCrm ? Target : Users}
           fill
@@ -319,49 +355,49 @@ export default async function DashboardPage({
           ) : null}
           {seeMoney ? (
             <div className={`lane-stagger grid grid-cols-2 gap-2 sm:gap-3 ${seePartners ? "xl:grid-cols-6" : "xl:grid-cols-4"}`}>
-              <Link href={`/${orgSlug}/finance`} className="block">
+              <Link href={`/${orgSlug}/finance?currency=${currency}`} className="block">
                 <SoftStatCard
                   label="Outstanding"
-                  value={moneyLabel(dash.outstandingMinor, currency)}
-                  hint="Open on the ledger"
+                  value={moneyLabel(moneySnapshot?.outstandingMinor ?? BigInt(0), currency)}
+                  hint={`Open on the ${currency} ledger`}
                   tone="sky"
-                  fill={moneyFill(dash.outstandingMinor, dash.billedMinor)}
+                  fill={moneyFill(moneySnapshot?.outstandingMinor ?? BigInt(0), moneySnapshot?.billedMinor ?? BigInt(0))}
                 />
               </Link>
-              <Link href={`/${orgSlug}/finance?filter=overdue`} className="block">
+              <Link href={`/${orgSlug}/finance?filter=overdue&currency=${currency}`} className="block">
                 <SoftStatCard
                   label="Overdue"
-                  value={moneyLabel(dash.overdueMinor, currency)}
+                  value={moneyLabel(moneySnapshot?.overdueMinor ?? BigInt(0), currency)}
                   hint="Past due date"
                   tone="amber"
-                  badge={dash.overdueMinor > BigInt(0) ? "Needs collect" : undefined}
-                  fill={moneyFill(dash.overdueMinor, dash.outstandingMinor)}
+                  badge={(moneySnapshot?.overdueMinor ?? BigInt(0)) > BigInt(0) ? "Needs collect" : undefined}
+                  fill={moneyFill(moneySnapshot?.overdueMinor ?? BigInt(0), moneySnapshot?.outstandingMinor ?? BigInt(0))}
                 />
               </Link>
-              <Link href={`/${orgSlug}/finance?view=overview`} className="block">
+              <Link href={`/${orgSlug}/finance?view=overview&currency=${currency}`} className="block">
                 <SoftStatCard
                   label="Collected"
-                  value={moneyLabel(dash.collectedMinor, currency)}
+                  value={moneyLabel(moneySnapshot?.collectedMinor ?? BigInt(0), currency)}
                   hint="Receipts allocated"
                   tone="emerald"
-                  fill={moneyFill(dash.collectedMinor, dash.billedMinor)}
+                  fill={moneyFill(moneySnapshot?.collectedMinor ?? BigInt(0), moneySnapshot?.billedMinor ?? BigInt(0))}
                 />
               </Link>
-              <Link href={`/${orgSlug}/finance`} className="block">
+              <Link href={`/${orgSlug}/finance?currency=${currency}`} className="block">
                 <SoftStatCard
                   label="Due this month"
                   value={moneyLabel(monthDueMinor, currency)}
                   hint="Charges with due dates this month"
                   tone="violet"
-                  fill={moneyFill(monthDueMinor, dash.outstandingMinor)}
+                  fill={moneyFill(monthDueMinor, moneySnapshot?.outstandingMinor ?? BigInt(0))}
                 />
               </Link>
               {seePartners ? (
                 <Link href={`/${orgSlug}/partners`} className="block">
                   <SoftStatCard
                     label="My total earned"
-                    value={earningsLabel(myEarnings.total, currency)}
-                    hint="Partner earnings, all time"
+                    value={moneyLabel(myEarnings.total.find((row) => row.currency === currency)?.amountMinor ?? BigInt(0), currency)}
+                    hint={`Partner earnings · ${currency}`}
                     tone="emerald"
                   />
                 </Link>
@@ -370,7 +406,7 @@ export default async function DashboardPage({
                 <Link href={`/${orgSlug}/partners`} className="block">
                   <SoftStatCard
                     label="My earned this month"
-                    value={earningsLabel(myEarnings.thisMonth, currency)}
+                    value={moneyLabel(myEarnings.thisMonth.find((row) => row.currency === currency)?.amountMinor ?? BigInt(0), currency)}
                     hint={monthShort(currentMonth)}
                     tone="violet"
                   />
@@ -386,14 +422,14 @@ export default async function DashboardPage({
                 <div>
                   <p className="text-base font-semibold tracking-tight">Money mix</p>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Collected vs owed vs still unbilled on contracts.
+                    Collected vs owed vs still unbilled · {currency} contracts.
                   </p>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
                   nativeButton={false}
-                  render={<Link href={`/${orgSlug}/finance?view=overview`} />}
+                  render={<Link href={`/${orgSlug}/finance?view=overview&currency=${currency}`} />}
                 >
                   Finance
                 </Button>
@@ -402,20 +438,20 @@ export default async function DashboardPage({
                 size="lg"
                 centerLabel="Booked"
                 centerValue={moneyLabel(
-                  finance.snapshot.collectedMinor + orgRemaining,
+                  (moneySnapshot?.collectedMinor ?? BigInt(0)) + orgRemaining,
                   currency,
                 )}
                 slices={[
                   {
                     key: "collected",
-                    label: `Collected · ${moneyLabel(finance.snapshot.collectedMinor, currency)}`,
-                    value: Number(finance.snapshot.collectedMinor),
+                    label: `Collected · ${moneyLabel((moneySnapshot?.collectedMinor ?? BigInt(0)), currency)}`,
+                    value: Number((moneySnapshot?.collectedMinor ?? BigInt(0))),
                     color: MONEY_COLORS.collected,
                   },
                   {
                     key: "due",
-                    label: `Due · ${moneyLabel(finance.snapshot.outstandingMinor, currency)}`,
-                    value: Number(finance.snapshot.outstandingMinor),
+                    label: `Due · ${moneyLabel((moneySnapshot?.outstandingMinor ?? BigInt(0)), currency)}`,
+                    value: Number((moneySnapshot?.outstandingMinor ?? BigInt(0))),
                     color: MONEY_COLORS.due,
                   },
                   {
@@ -435,13 +471,13 @@ export default async function DashboardPage({
               <div className="mb-1 flex items-start justify-between gap-3">
                 <div>
                   <p className="text-base font-semibold tracking-tight">Collections</p>
-                  <p className="mt-1 text-sm text-muted-foreground">Receipts posted by month</p>
+                  <p className="mt-1 text-sm text-muted-foreground">Receipts posted by month · {currency}</p>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
                   nativeButton={false}
-                  render={<Link href={`/${orgSlug}/finance`} />}
+                  render={<Link href={`/${orgSlug}/finance?currency=${currency}`} />}
                 >
                   Collect
                 </Button>
@@ -485,10 +521,9 @@ export default async function DashboardPage({
               <Link href={`/${orgSlug}/partners`} className="block">
                 <SoftStatCard
                   label="Partner payable"
-                  value={moneyLabel(partnerPayable, currency)}
-                  hint="Earned minus settled"
-                  tone="amber"
-                  fill={moneyFill(partnerPayable, partnerPayable + dash.collectedMinor)}
+                  value={earningsLabel(partnerPayableRows, currency)}
+                  hint="Earned minus settled · grouped by currency"
+                  tone={partnerPayableRows.some((row) => row.amountMinor > BigInt(0)) ? "amber" : "emerald"}
                 />
               </Link>
             ) : null}
@@ -513,7 +548,7 @@ export default async function DashboardPage({
                 />
               </Link>
             ) : seeMoney ? (
-              <Link href={`/${orgSlug}/finance`} className="block">
+              <Link href={`/${orgSlug}/finance?currency=${currency}`} className="block">
                 <SoftStatCard
                   label="Open charges"
                   value={String(dash.openChargeCount)}
@@ -547,7 +582,8 @@ export default async function DashboardPage({
                 <p className="py-10 text-sm text-muted-foreground">No project money yet.</p>
               ) : (
                 <ProjectMoneyCurves
-                  rows={projectRows.slice(0, 8).map(({ project, money }) => {
+                  currency={currency}
+                  rows={projectRows.filter((row) => row.project.currency === currency).slice(0, 8).map(({ project, money }) => {
                     const remainingMinor =
                       money.remainingMinor > money.outstandingMinor
                         ? money.remainingMinor - money.outstandingMinor
@@ -581,7 +617,7 @@ export default async function DashboardPage({
                   size="sm"
                   variant="ghost"
                   nativeButton={false}
-                  render={<Link href={`/${orgSlug}/finance`} />}
+                  render={<Link href={`/${orgSlug}/finance?currency=${currency}`} />}
                 >
                   Collect
                 </Button>

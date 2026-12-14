@@ -66,7 +66,7 @@ type OrgRow = {
   name: string;
   default_currency: string;
   timezone: string;
-  settings: { modules?: Partial<OrgModules> } | null;
+  settings: { modules?: Partial<OrgModules>; features?: { multiCurrency?: boolean } } | null;
 };
 
 export function mapOrganization(row: OrgRow): Organization {
@@ -75,6 +75,7 @@ export function mapOrganization(row: OrgRow): Organization {
     slug: row.slug,
     name: row.name,
     defaultCurrency: asIsoCurrency(row.default_currency),
+    features: { multiCurrency: row.settings?.features?.multiCurrency ?? true },
     timezone: row.timezone,
     modules: { ...DEFAULT_MODULES, ...(row.settings?.modules ?? {}) },
   };

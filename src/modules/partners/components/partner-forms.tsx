@@ -372,7 +372,12 @@ export function RecordSettlementDialog({
 } & SheetTriggerProps) {
   const router = useRouter();
   const [open, setOpen] = useState(defaultOpen);
+  const [amount, setAmount] = useState(defaultAmount ?? "");
   const [pending, start] = useTransition();
+  useEffect(() => {
+    setOpen(defaultOpen);
+    setAmount(defaultAmount ?? "");
+  }, [defaultOpen, defaultPartnerId, defaultCurrency, defaultAmount]);
   const selected =
     partners.find((partner) => partner.id === defaultPartnerId)?.id ?? partners[0]?.id;
 
@@ -406,22 +411,32 @@ export function RecordSettlementDialog({
         }}
       >
         <Field label="Partner" htmlFor="settle_partner" required>
-          <NativeSelect id="settle_partner" name="partner_id" required defaultValue={selected}>
-            {partners.map((partner) => (
-              <option key={partner.id} value={partner.id}>
-                {partner.name}
-              </option>
-            ))}
-          </NativeSelect>
+          {partners.length === 1 ? (
+            <>
+              <input type="hidden" name="partner_id" value={partners[0]?.id ?? ""} />
+              <p className="flex h-10 items-center rounded-xl bg-muted/40 px-3 text-sm">
+                {partners[0]?.name}
+              </p>
+            </>
+          ) : (
+            <NativeSelect id="settle_partner" name="partner_id" required defaultValue={selected}>
+              {partners.map((partner) => (
+                <option key={partner.id} value={partner.id}>
+                  {partner.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
         </Field>
-        <Field label="Amount" htmlFor="settle_amount" required>
+        <Field label={`Amount (${defaultCurrency})`} htmlFor="settle_amount" required>
           <Input
             id="settle_amount"
             name="amount"
             required
             inputMode="decimal"
             placeholder="332.50"
-            defaultValue={defaultAmount}
+            value={amount}
+            onChange={(event) => setAmount(event.currentTarget.value)}
           />
         </Field>
         <input type="hidden" name="currency" value={defaultCurrency} />

@@ -47,5 +47,9 @@ describe("milestone billing life", () => {
       milestoneBillingLife({ chargeId: "c1" }, charge({ outstandingMinor: BigInt(0) })),
     ).toBe("paid");
     expect(milestoneBillingLabel("paid")).toBe("Collected");
+    expect(milestoneBillingLabel("unbilled", null)).toBe("Amount needed");
+    expect(milestoneBillingLabel("unbilled", BigInt(0))).toBe("Amount needed");
+    expect(milestoneBillingLabel("unbilled", BigInt(10000))).toBe("Ready to bill");
+    expect(milestoneBillingLabel("unbilled", BigInt(10000), false)).toBe("Not billed");
   });
 });

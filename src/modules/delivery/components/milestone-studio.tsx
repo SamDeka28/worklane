@@ -407,6 +407,7 @@ function MilestoneRow({
   canWrite,
   canBill,
   showMoney,
+  showBillingActions,
   collectBaseHref,
   workHref,
   highlighted,
@@ -426,6 +427,7 @@ function MilestoneRow({
   canWrite: boolean;
   canBill: boolean;
   showMoney: boolean;
+  showBillingActions: boolean;
   collectBaseHref: string;
   workHref?: string;
   highlighted: boolean;
@@ -500,7 +502,15 @@ function MilestoneRow({
               </p>
             </div>
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <StatusChip tone={billingTone(billing)}>{milestoneBillingLabel(billing)}</StatusChip>
+              {item.status !== "cancelled" ? (
+                <StatusChip tone={billingTone(billing)}>
+                  {milestoneBillingLabel(
+                    billing,
+                    item.amountMinor,
+                    allowsMilestoneBilling(billingMode),
+                  )}
+                </StatusChip>
+              ) : null}
               <p className="min-w-0 truncate text-xs text-muted-foreground">
                 {metaBits.map((bit, i) => (
                   <span key={`${bit}-${i}`}>
@@ -531,17 +541,24 @@ function MilestoneRow({
             onKeyDown={(event) => event.stopPropagation()}
           >
           {showMoney ? (
-            <button
-              type="button"
-              className={cn(
-                "mr-1 shrink-0 text-sm font-semibold tabular-nums tracking-tight",
-                canWrite && "rounded-lg px-1.5 py-0.5 hover:bg-muted/50",
-              )}
-              onClick={openEditor}
-              disabled={!canWrite}
-            >
-              {item.amountMinor != null ? moneyLabel(item.amountMinor, currency) : "-"}
-            </button>
+            item.status === "cancelled" &&
+            (item.amountMinor == null || item.amountMinor <= BigInt(0)) ? (
+              <span className="mr-1 shrink-0 text-sm text-muted-foreground">—</span>
+            ) : (
+              <button
+                type="button"
+                className={cn(
+                  "mr-1 shrink-0 text-sm font-semibold tabular-nums tracking-tight",
+                  canWrite && "rounded-lg px-1.5 py-0.5 hover:bg-muted/50",
+                )}
+                onClick={openEditor}
+                disabled={!canWrite}
+              >
+                {item.amountMinor != null && item.amountMinor > BigInt(0)
+                  ? moneyLabel(item.amountMinor, currency)
+                  : "Add amount"}
+              </button>
+            )
           ) : null}
 
         {canWrite ? (
@@ -639,7 +656,7 @@ function MilestoneRow({
                   </DropdownMenuItem>
                 )}
 
-                {showMoney && billing === "unbilled" && canBill ? (
+                {showMoney && showBillingActions && billing === "unbilled" && canBill ? (
                   <DropdownMenuItem
                     disabled={pending || item.amountMinor == null || item.status === "cancelled"}
                     onClick={() => setChargeOpen(true)}
@@ -648,7 +665,7 @@ function MilestoneRow({
                   </DropdownMenuItem>
                 ) : null}
 
-                {showMoney && (billing === "due" || billing === "overdue") && charge ? (
+                {showMoney && showBillingActions && (billing === "due" || billing === "overdue") && charge ? (
                   <DropdownMenuItem
                     onClick={() =>
                       router.push(
@@ -660,7 +677,7 @@ function MilestoneRow({
                   </DropdownMenuItem>
                 ) : null}
 
-                {showMoney && billing === "paid" && charge ? (
+                {showMoney && showBillingActions && billing === "paid" && charge ? (
                   <DropdownMenuItem
                     onClick={() =>
                       router.push(
@@ -709,13 +726,15 @@ function MilestoneRow({
                     <div>
                       <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Total price</p>
                       <p className="mt-1 text-sm font-medium tabular-nums">
-                        {item.amountMinor != null ? moneyLabel(item.amountMinor, currency) : "—"}
+                        {item.amountMinor != null && item.amountMinor > BigInt(0)
+                          ? moneyLabel(item.amountMinor, currency)
+                          : "Amount needed"}
                       </p>
                     </div>
                     <div>
                       <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Fee deducted</p>
                       <p className="mt-1 text-sm font-medium tabular-nums">
-                        {item.amountMinor != null
+                        {item.amountMinor != null && item.amountMinor > BigInt(0)
                           ? `−${moneyLabel(item.amountMinor - netFromGross(item.amountMinor, feeBps), currency)}`
                           : "—"}
                       </p>
@@ -723,7 +742,7 @@ function MilestoneRow({
                     <div>
                       <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Distributable</p>
                       <p className="mt-1 text-sm font-medium tabular-nums">
-                        {item.amountMinor != null
+                        {item.amountMinor != null && item.amountMinor > BigInt(0)
                           ? moneyLabel(netFromGross(item.amountMinor, feeBps), currency)
                           : "—"}
                       </p>
@@ -766,6 +785,7 @@ export function MilestoneStudioList({
   taskByMilestone,
   canWrite,
   showMoney = true,
+  showBillingActions = true,
   collectBaseHref,
   workHref,
   highlightMilestoneId,
@@ -781,6 +801,7 @@ export function MilestoneStudioList({
   taskByMilestone: Map<string, string>;
   canWrite: boolean;
   showMoney?: boolean;
+  showBillingActions?: boolean;
   collectBaseHref: string;
   workHref?: string;
   highlightMilestoneId?: string;
@@ -806,6 +827,7 @@ export function MilestoneStudioList({
           canWrite={canWrite}
           canBill={canBill}
           showMoney={showMoney}
+          showBillingActions={showBillingActions}
           collectBaseHref={collectBaseHref}
           workHref={workHref}
           highlighted={highlightMilestoneId === item.id}

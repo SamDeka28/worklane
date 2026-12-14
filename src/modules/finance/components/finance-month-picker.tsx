@@ -46,10 +46,12 @@ export function FinanceMonthPicker({
   orgSlug,
   value,
   view = "month",
+  currency,
 }: {
   orgSlug: string;
   value: string;
   view?: "month" | "overview" | "receipts";
+  currency?: string;
 }) {
   const router = useRouter();
   const selected = parseYearMonth(value);
@@ -61,7 +63,8 @@ export function FinanceMonthPicker({
   function pick(monthIndex: number) {
     const next = `${viewYear}-${String(monthIndex + 1).padStart(2, "0")}`;
     setOpen(false);
-    router.push(`/${orgSlug}/finance?view=${view}&month=${next}`);
+    const currencyParam = currency ? `&currency=${encodeURIComponent(currency)}` : "";
+    router.push(`/${orgSlug}/finance?view=${view}&month=${next}${currencyParam}`);
   }
 
   return (

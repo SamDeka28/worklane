@@ -41,10 +41,11 @@ import {
 import { requireModuleAccess, requireOrg } from "@/modules/identity/org";
 import { formatMoney } from "@/shared/money";
 
-type Filter = "all" | "draft" | "outstanding" | "overdue" | "paid" | "void";
+type Filter = "all" | "draft" | "issued" | "outstanding" | "overdue" | "paid" | "void";
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
+  { id: "issued", label: "Ready to send" },
   { id: "outstanding", label: "Outstanding" },
   { id: "overdue", label: "Overdue" },
   { id: "draft", label: "Drafts" },
@@ -52,7 +53,7 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "void", label: "Void" },
 ];
 
-const OUTSTANDING: InvoiceDisplayStatus[] = ["issued", "sent", "partially_paid", "overdue"];
+const OUTSTANDING: InvoiceDisplayStatus[] = ["sent", "partially_paid", "overdue"];
 
 type Row = {
   invoice: InvoiceRecord;
@@ -109,6 +110,7 @@ export default async function InvoicesPage({
   const outstanding = rows.filter((row) => OUTSTANDING.includes(row.status));
   const overdue = rows.filter((row) => row.status === "overdue");
   const drafts = rows.filter((row) => row.status === "draft");
+  const readyToSend = rows.filter((row) => row.status === "issued");
   const collected = rows.filter((row) => row.status !== "void" && row.paid > BigInt(0));
 
   return (
@@ -164,6 +166,12 @@ export default async function InvoicesPage({
       <IndexBody>
         {rows.length > 0 ? (
           <SummaryStrip>
+            <SummaryStat
+              label="Ready to send"
+              value={String(readyToSend.length)}
+              hint={readyToSend.length ? "Issued, but not sent to the client" : "All issued invoices have been sent"}
+              tone={readyToSend.length > 0 ? "amber" : "slate"}
+            />
             <SummaryStat
               label="Outstanding"
               value={sumByCurrency(outstanding, (row) => row.balance)}

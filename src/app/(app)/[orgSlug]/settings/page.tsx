@@ -295,6 +295,7 @@ async function SettingsContent({
         orgSlug={orgSlug}
         name={ctx.org.name}
         defaultCurrency={ctx.org.defaultCurrency}
+        multiCurrency={ctx.org.features.multiCurrency}
         canWrite={ctx.canWrite}
       />
       <dl className="mt-8 grid max-w-lg gap-3 border-t border-border/50 pt-5 text-sm sm:grid-cols-2">
